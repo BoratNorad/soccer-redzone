@@ -1,0 +1,38 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: soccer-redzone
+    runtime: node
+    # Starter keeps the poller running 24/7 and allows a persistent disk.
+    # On the free plan the service sleeps after 15 idle minutes (history is lost) and
+    # disks aren't available: change to `plan: free` and delete the `disk:` block.
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: ADMIN_PASSWORD
+        sync: false # Render asks for it when you create the Blueprint
+      - key: DATA_DIR
+        value: /var/data
+      - key: LEAGUES
+        value: eng.1,esp.1,ita.1,ger.1,fra.1,usa.1,uefa.champions,uefa.europa
+      - key: EXTRA_LEAGUES
+        value: ""
+      - key: POLL_POLYMARKET_MS
+        value: "60000"
+      - key: POLL_PRICES_MS
+        value: "15000"
+      - key: POLL_SCOREBOARD_MS
+        value: "30000"
+      - key: POLL_SUMMARY_MS
+        value: "12000"
+      - key: SIM_SPEED
+        value: "15"
+    disk:
+      name: redzone-data
+      mountPath: /var/data
+      sizeGB: 1
