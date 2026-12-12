@@ -94,14 +94,14 @@ Simulation notes: `fixtures/sim/europa-league-night.json` holds five real Europa
 
 ## Deploy on Render
 
-`render.yaml` defines one web service: build `npm ci --include=dev && npm run build`, start `npm start`, health check `/healthz`, a 1 GB disk at `/var/data` (`DATA_DIR`), and `ADMIN_PASSWORD` prompted at setup.
+`render.yaml` defines one web service on the **free** plan: build `npm ci --include=dev && npm run build`, start `npm start`, health check `/healthz`, and `ADMIN_PASSWORD` prompted at setup.
 
 1. Push this repo to GitHub.
 2. In Render: **New → Blueprint**, pick the repo, and Render reads `render.yaml`.
 3. Enter `ADMIN_PASSWORD` when prompted, then **Apply**.
 4. When the deploy is live, open `https://<service>.onrender.com/healthz`, then `/`, `/redzone`, `/admin`.
 
-Plan note: the Blueprint uses **Starter**. That keeps polling and probability history alive 24/7 and allows the persistent disk. To try it for free, set `plan: free` and delete the `disk:` block. The free plan sleeps after 15 idle minutes (open SSE tabs keep it awake), and stream mappings reset on each deploy.
+Free-plan caveats: the service sleeps after 15 idle minutes (open board/RedZone tabs keep it awake, and probability history restarts on wake), and there is no persistent disk, so stream mappings, settings and aliases reset on each deploy or restart. For always-on with persistence, switch to `plan: starter`, set `DATA_DIR=/var/data`, and add a 1 GB disk mounted at `/var/data` (the commented lines in `render.yaml`).
 
 ## Environment variables
 
