@@ -41,6 +41,8 @@ export type AliasMap = Record<string, string[]>;
 
 export class TeamMatcher {
   private canonical = new Map<string, string>(); // normalized variant -> normalized canonical
+  private canonCache = new Map<string, string>(); // linking re-compares the same names constantly
+  version = 0; // bumped when aliases change
 
   constructor(extra: AliasMap = {}) {
     this.addAliases(BUILTIN_ALIASES);
@@ -48,6 +50,8 @@ export class TeamMatcher {
   }
 
   addAliases(map: AliasMap) {
+    this.version++;
+    this.canonCache.clear();
     for (const [canon, variants] of Object.entries(map)) {
       const c = normalizeTeam(canon);
       this.canonical.set(c, c);
@@ -57,8 +61,14 @@ export class TeamMatcher {
 
   /** Normalized name with alias resolution applied. */
   canon(name: string): string {
-    const n = normalizeTeam(name);
-    return this.canonical.get(n) ?? n;
+    let c = this.canonCache.get(name);
+    if (c === undefined) {
+      const n = normalizeTeam(name);
+      c = this.canonical.get(n) ?? n;
+      if (this.canonCache.size > 5000) this.canonCache.clear();
+      this.canonCache.set(name, c);
+    }
+    return c;
   }
 
   /** Similarity 0..1 between two team names. */
