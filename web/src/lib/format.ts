@@ -1,4 +1,5 @@
 import type { BoardMatch } from '../../../shared/types';
+import { calledOff, heldUp } from './board';
 
 export function fmtVolume(v: number | null | undefined): string {
   if (v == null) return '—';
@@ -10,10 +11,12 @@ export function fmtVolume(v: number | null | undefined): string {
 export const pct = (p: number | null | undefined) => (p == null ? '—' : `${Math.round(p * 100)}%`);
 
 export function kickoffTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
 export function statusText(m: BoardMatch): string {
+  const special = calledOff(m) ?? heldUp(m);
+  if (special) return special;
   if (m.state === 'pre') return kickoffTime(m.kickoff);
   if (m.state === 'post') return m.clock || 'FT';
   return m.clock || 'LIVE';

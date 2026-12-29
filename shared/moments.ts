@@ -12,6 +12,11 @@ export const TRIGGER_WEIGHTS: Record<TriggerKind, number> = {
   late_close: 10,
 };
 
+/** Moments that get the full on-screen treatment (banner, alert, quad-box). */
+export function isBigMoment(kind: TriggerKind): boolean {
+  return kind === 'goal' || kind === 'penalty' || kind === 'var' || kind === 'red_card';
+}
+
 export interface MomentConfig {
   halfLifeSec: number; // exponential decay half-life for event triggers
   lateCloseWeight: number; // sustained weight for 85'+ in a one-goal game/draw
@@ -105,4 +110,34 @@ export function maxSwing(points: { t: number; home: number; away: number }[], wi
     if (range > best.points) best = { points: range, outcome, from: vals[0], to: vals[vals.length - 1] };
   }
   return best;
+}
+
+export interface MomentCopy {
+  word: string; // the big word on the banner: "GOAL", "NO GOAL", "PENALTY"…
+  detail: string; // the rest of the label: "Saka 63'" (empty if there is nothing to add)
+}
+
+/** Splits a trigger label into a headline word and the detail next to it. */
+export function momentCopy(kind: TriggerKind, label: string): MomentCopy {
+  const [head, ...rest] = label.split(' — ');
+  const clock = head.match(/\d+'(?:\+\d+')?$/)?.[0] ?? '';
+  let detail = rest.join(' — ') || clock;
+  switch (kind) {
+    case 'goal':
+      // "GOAL — ARS 1-0 CHE" is the scoreboard's version, before the scorer is known.
+      if (/\d+-\d+/.test(detail)) detail = '';
+      return { word: /^own goal/i.test(head) ? 'OWN GOAL' : 'GOAL', detail };
+    case 'penalty':
+      return { word: 'PENALTY', detail };
+    case 'var':
+      return /ruled out/i.test(label) ? { word: 'NO GOAL', detail: detail.replace(/^goal ruled out/, 'Ruled out by VAR') } : { word: 'VAR CHECK', detail };
+    case 'red_card':
+      return { word: 'RED CARD', detail };
+    case 'swing':
+      return { word: 'ODDS SWING', detail };
+    case 'chance':
+      return { word: /woodwork/i.test(head) ? 'WOODWORK' : 'BIG CHANCE', detail };
+    case 'late_close':
+      return { word: 'TIGHT FINISH', detail };
+  }
 }
