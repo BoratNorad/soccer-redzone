@@ -40,26 +40,35 @@ export function countdown(kickoff: number, now: number): string | null {
 
 // ---------------- Status ----------------
 
-const OFF = /postpon|cancel|abandon|suspend|delay|forfeit|walkover/i;
+type StatusOf = Pick<BoardMatch, 'state' | 'clock' | 'statusDetail' | 'phase'>;
 
-/** "Postponed", "Abandoned"… when the match isn't following its normal course. */
-export function offStatus(m: Pick<BoardMatch, 'state' | 'clock' | 'statusDetail'>): string | null {
+const CALLED_OFF = { postponed: 'Postponed', canceled: 'Canceled', abandoned: 'Abandoned' } as const;
+
+/**
+ * "Postponed", "Canceled" or "Abandoned", else null. ESPN reports these as finished 0-0 matches,
+ * so they must never be shown as a result. Without a `phase` the status text decides.
+ */
+export function calledOff(m: StatusOf): (typeof CALLED_OFF)[keyof typeof CALLED_OFF] | null {
+  if (m.phase) return m.phase in CALLED_OFF ? CALLED_OFF[m.phase as keyof typeof CALLED_OFF] : null;
   if (m.state === 'in') return null;
-  const hit = [m.clock, m.statusDetail].find((s) => OFF.test(s ?? ''));
-  return hit ? hit.trim() : null;
+  const text = `${m.clock} ${m.statusDetail}`;
+  if (/postpon/i.test(text)) return 'Postponed';
+  if (/cancel/i.test(text)) return 'Canceled';
+  return /abandon|forfeit/i.test(text) ? 'Abandoned' : null;
 }
 
-/** Scores mean nothing before kickoff or for a match that never started. */
-export function hasScore(m: Pick<BoardMatch, 'state' | 'clock' | 'statusDetail'>): boolean {
-  return m.state !== 'pre' && !/postpon|cancel/i.test(offStatus(m) ?? '');
+/** A match that is still on, but held up. */
+export function heldUp(m: StatusOf): 'Delayed' | 'Suspended' | null {
+  return m.phase === 'delayed' ? 'Delayed' : m.phase === 'suspended' ? 'Suspended' : null;
 }
 
-/** Fits a narrow column: "PPD", "CANC", "ABD". */
-export function offShort(status: string): string {
-  if (/postpon/i.test(status)) return 'PPD';
-  if (/cancel/i.test(status)) return 'CANC';
-  if (/abandon/i.test(status)) return 'ABD';
-  return status;
+export function hasScore(m: StatusOf): boolean {
+  return m.state !== 'pre' && !calledOff(m);
+}
+
+/** 1 = home won, -1 = away won, 0 = level. Penalties decide a level score. */
+export function winner(m: Pick<BoardMatch, 'home' | 'away' | 'shootout'>): number {
+  return Math.sign(m.home.score - m.away.score || (m.shootout ? m.shootout.home - m.shootout.away : 0));
 }
 
 // ---------------- Grouping ----------------
@@ -77,6 +86,7 @@ export interface BoardGroups {
   soon: BoardMatch[]; // kickoff within the hour, or due
   later: DayGroup[]; // rest, by local day
   results: DayGroup[]; // newest day first
+  off: BoardMatch[]; // postponed, canceled, abandoned
 }
 
 const kick = (m: BoardMatch) => Date.parse(m.kickoff);
@@ -94,9 +104,12 @@ function byDay(list: BoardMatch[], now: number, timeZone?: string): DayGroup[] {
 }
 
 export function groupBoard(matches: BoardMatch[], now: number, sort: UpcomingSort = 'volume', timeZone?: string): BoardGroups {
+  const off = matches.filter(calledOff).sort(byKickoff);
+  matches = matches.filter((m) => !calledOff(m));
   const pre = matches.filter((m) => m.state === 'pre');
-  const isSoon = (m: BoardMatch) => kick(m) - now <= SOON_MS && !offStatus(m);
+  const isSoon = (m: BoardMatch) => kick(m) - now <= SOON_MS;
   return {
+    off,
     live: matches.filter((m) => m.state === 'in').sort(byVolume),
     soon: pre.filter(isSoon).sort(byKickoff),
     later: byDay(pre.filter((m) => !isSoon(m)).sort(sort === 'volume' ? byVolume : byKickoff), now, timeZone),
@@ -110,7 +123,7 @@ export function groupBoard(matches: BoardMatch[], now: number, sort: UpcomingSor
  */
 export function tickerItems(matches: BoardMatch[], now: number, timeZone?: string, max = 40): BoardMatch[] {
   const live = matches.filter((m) => m.state === 'in').sort(byVolume);
-  const pre = matches.filter((m) => m.state === 'pre' && !offStatus(m)).sort(byKickoff);
+  const pre = matches.filter((m) => m.state === 'pre' && !calledOff(m)).sort(byKickoff);
   const soon = pre.filter((m) => kick(m) - now <= 3 * HOUR);
   const done = matches
     // "Today" also covers a late game that finished after midnight.

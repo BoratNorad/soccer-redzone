@@ -95,6 +95,7 @@ export function Ticker({ board, stale, now }: { board: BoardPayload | null; stal
           ) : (
             <b className="tabular">
               {m.home.score}-{m.away.score}
+              {m.shootout && ` (${m.shootout.home}-${m.shootout.away}p)`}
             </b>
           )}
           <span>{m.away.abbr}</span>

@@ -1,32 +1,23 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import type { BoardMatch, MatchDetail } from '../../../shared/types';
 import { Crest, FirstLoad, ProbBar } from '../components/common';
 import { Commentary, Lineups, Stats, Timeline } from '../components/Panels';
 import { ProbChart } from '../components/ProbChart';
 import { StreamEmbed } from '../components/StreamEmbed';
-import { countdown, dayLabel, goalFlash, hasScore, offStatus, scoresDelayed, serverStarting } from '../lib/board';
+import { calledOff, countdown, dayLabel, goalFlash, hasScore, heldUp, scoresDelayed, serverStarting } from '../lib/board';
 import { useFeedCtx, useNow, withSim } from '../lib/feed';
 import { fmtVolume, kickoffTime, pct, statusText } from '../lib/format';
 
-/** What an empty panel should say, given how much we can know about the match. */
-function emptyTexts(m: BoardMatch, d: MatchDetail | null) {
-  if (!d) return { events: 'Loading…', commentary: 'Loading…', stats: 'Loading…', lineups: 'Loading…' };
-  if (!d.updatedAt && m.state === 'in') {
-    const t = 'Waiting for the first update from ESPN…';
-    return { events: t, commentary: t, stats: t, lineups: t };
-  }
-  if (!d.updatedAt) {
-    const t = offStatus(m) ? 'No details: this match didn’t run to the end.' : 'No details: the server wasn’t running while this match was played.';
-    return { events: t, commentary: t, stats: t, lineups: t };
-  }
-  return {
-    events: m.state === 'post' ? 'No goals, cards or other key events were recorded.' : 'Nothing major yet. Goals, cards, VAR checks and subs show up here.',
-    commentary: 'ESPN isn’t providing commentary for this match.',
-    stats: 'ESPN isn’t providing stats for this match.',
-    lineups: 'ESPN isn’t providing lineups for this match.',
-  };
-}
+/** ESPN's answer normally takes a few seconds; after this we say it is slow. */
+const DETAIL_SLOW_MS = 25_000;
+
+const EMPTY = {
+  live: 'Nothing major yet. Goals, cards, VAR checks and subs show up here.',
+  done: 'No goals, cards or other key events were recorded.',
+  commentary: 'ESPN isn’t providing commentary for this match.',
+  stats: 'ESPN isn’t providing stats for this match.',
+  lineups: 'ESPN isn’t providing lineups for this match.',
+};
 
 export function Gamecast() {
   const { id } = useParams();
@@ -38,6 +29,13 @@ export function Gamecast() {
   const d = feed.detail?.id === id ? feed.detail : null;
 
   const title = m ? (hasScore(m) ? `${m.home.abbr} ${m.home.score}–${m.away.score} ${m.away.abbr} · ${statusText(m)}` : `${m.home.short} v ${m.away.short}`) : null;
+  // The server fetches details when someone opens a match, so they arrive a few seconds later.
+  const loaded = !!d && d.updatedAt > 0;
+  const [waitingSince, setWaitingSince] = useState(() => Date.now());
+  useEffect(() => {
+    if (!loaded) setWaitingSince(Date.now());
+  }, [loaded]);
+
   useEffect(() => {
     if (title) document.title = title;
     return () => {
@@ -63,21 +61,30 @@ export function Gamecast() {
 
   const stale = feed.phase !== 'live' || scoresDelayed(feed.board);
   const pre = m.state === 'pre';
-  const off = offStatus(m);
+  const off = calledOff(m);
+  const held = heldUp(m);
   const kick = Date.parse(m.kickoff);
-  const soon = pre && !off ? countdown(kick, now) : null;
+  const soon = pre && !off && !held ? countdown(kick, now) : null;
   const flash = goalFlash(m.id, feed.scoreChanges, feed.triggers, now);
   const stream = m.streams[Math.min(streamIdx, m.streams.length - 1)];
   const p = m.market?.probs;
-  const none = emptyTexts(m, d);
-  // With no details at all, say so once instead of in every panel.
-  const nothing = !pre && !!d && !d.updatedAt;
+  const slow = now - feed.clockOffset - waitingSince > DETAIL_SLOW_MS;
+  const loading = (
+    <div className="panel-empty loading" role="status">
+      {!slow && <span className="spinner" aria-hidden />}
+      {slow ? 'ESPN hasn’t sent details for this match yet. The page keeps checking.' : 'Loading match details…'}
+    </div>
+  );
   const history = d?.history ?? [];
 
   const lineups = (
     <div className="panel lineups-panel">
       <h3>Lineups</h3>
-      <Lineups lineups={d?.lineups ?? []} empty={pre ? 'Not announced yet. Teams usually name their lineups about an hour before kickoff.' : none.lineups} />
+      {loaded ? (
+        <Lineups lineups={d.lineups} empty={pre ? 'Not announced yet. Teams usually name their lineups about an hour before kickoff.' : EMPTY.lineups} />
+      ) : (
+        loading
+      )}
     </div>
   );
 
@@ -92,13 +99,18 @@ export function Gamecast() {
           <div className={`big tabular ${hasScore(m) ? '' : 'vs'}`} key={`${m.home.score}-${m.away.score}`}>
             {hasScore(m) ? `${m.home.score} – ${m.away.score}` : 'v'}
           </div>
-          <div className={`clock ${m.state}`}>
+          {m.shootout && !off && (
+            <div className="pens tabular">
+              {m.shootout.home}–{m.shootout.away} on penalties
+            </div>
+          )}
+          <div className={`clock ${off ? 'pre' : m.state}`}>
             {m.state === 'in' && <span className="live-dot" />}
             {statusText(m)}
           </div>
           {pre && !off && (
             <div className="small muted">
-              {dayLabel(kick, now)}
+              {held ? `Was due ${kickoffTime(m.kickoff)}` : dayLabel(kick, now)}
               {soon && <b className="countdown"> {soon === 'starting' ? 'about to start' : soon}</b>}
             </div>
           )}
@@ -160,69 +172,72 @@ export function Gamecast() {
               </div>
             </div>
           ) : (
-            m.state !== 'post' && (
+            m.state !== 'post' &&
+            !off && (
               <div className="no-stream">
                 <span>No stream added for this match.</span>
                 <Link to={`/admin?find=${encodeURIComponent(m.id)}${feed.board.sim ? '&sim=1' : ''}`}>Add one in Admin</Link>
               </div>
             )
           )}
-          <div className="panel">
-            <h3>Win probability (Polymarket)</h3>
-            {!m.market ? (
-              <div className="panel-empty">Polymarket has no market for this match, so there are no odds to chart.</div>
-            ) : history.length >= 2 ? (
-              <ProbChart history={history} events={d?.timeline ?? []} homeAbbr={m.home.abbr} awayAbbr={m.away.abbr} homeTeamId={m.home.id} />
-            ) : (
-              <>
-                {p && m.state !== 'post' && <ProbBar m={m} />}
-                <div className="panel-empty">
-                  {pre
-                    ? 'The chart starts at kickoff.'
-                    : m.state === 'post'
-                      ? 'No chart: the server wasn’t tracking prices while this match was played.'
-                      : 'The chart fills in as new prices arrive.'}
-                </div>
-              </>
-            )}
-          </div>
-          {pre ? (
+          {off ? (
+            <div className="panel">
+              <h3>Match status</h3>
+              <div className="panel-empty">
+                ESPN lists this match as <b>{off.toLowerCase()}</b>. It was due {dayLabel(kick, now).replace(/^(Today|Tomorrow|Yesterday)/, (w) => w.toLowerCase())} at{' '}
+                {kickoffTime(m.kickoff)}.
+              </div>
+            </div>
+          ) : (
+            <div className="panel">
+              <h3>Win probability (Polymarket)</h3>
+              {!m.market ? (
+                <div className="panel-empty">Polymarket has no market for this match, so there are no odds to chart.</div>
+              ) : history.length >= 2 ? (
+                <ProbChart history={history} events={d?.timeline ?? []} homeAbbr={m.home.abbr} awayAbbr={m.away.abbr} homeTeamId={m.home.id} />
+              ) : (
+                <>
+                  {p && m.state !== 'post' && <ProbBar m={m} />}
+                  <div className="panel-empty">
+                    {pre
+                      ? 'The chart starts at kickoff.'
+                      : m.state === 'post'
+                        ? 'No chart: the server wasn’t tracking prices while this match was played.'
+                        : 'The chart fills in as new prices arrive.'}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {off ? null : pre ? (
             lineups
-          ) : nothing ? null : (
+          ) : !loaded ? null : (
             <div className="panel pbp">
               <h3>Play-by-play</h3>
-              <Commentary items={d?.commentary ?? []} empty={none.commentary} />
+              <Commentary items={d.commentary} empty={EMPTY.commentary} />
             </div>
           )}
         </div>
         <div className="gc-col">
-          {pre ? (
+          {off ? null : pre ? (
             <div className="panel">
-              <h3>{off ? 'Match status' : 'At kickoff'}</h3>
-              <div className="panel-empty">
-                {off ? (
-                  <>
-                    ESPN lists this match as <b>{off}</b>. It was due {dayLabel(kick, now).replace(/^(Today|Tomorrow|Yesterday)/, (w) => w.toLowerCase())} at {kickoffTime(m.kickoff)}.
-                  </>
-                ) : (
-                  <>Key events, live stats and play-by-play appear here once the match starts. There’s no need to reload.</>
-                )}
-              </div>
+              <h3>At kickoff</h3>
+              <div className="panel-empty">Key events, live stats and play-by-play appear here once the match starts. There’s no need to reload.</div>
             </div>
-          ) : nothing ? (
+          ) : !loaded ? (
             <div className="panel">
               <h3>Match details</h3>
-              <div className="panel-empty">{none.events}</div>
+              {loading}
             </div>
           ) : (
             <>
               <div className="panel">
                 <h3>Key events</h3>
-                <Timeline events={d?.timeline ?? []} match={m} empty={none.events} />
+                <Timeline events={d.timeline} match={m} empty={m.state === 'post' ? EMPTY.done : EMPTY.live} />
               </div>
               <div className="panel">
                 <h3>Match stats</h3>
-                <Stats stats={d?.stats ?? []} match={m} empty={none.stats} />
+                <Stats stats={d.stats} match={m} empty={EMPTY.stats} />
               </div>
               {lineups}
             </>

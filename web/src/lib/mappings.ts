@@ -2,6 +2,7 @@
 // the only copy that survives a server restart.
 import { isValidStreamUrl } from '../../../shared/embed';
 import type { BoardMatch, StreamRef } from '../../../shared/types';
+import { calledOff } from './board';
 
 export type StreamMap = Record<string, StreamRef[]>;
 
@@ -118,7 +119,7 @@ export function adminList(matches: BoardMatch[], streams: StreamMap, view: Admin
       const mapped = (streams[m.id]?.length ?? 0) > 0;
       if (view === 'live' && m.state !== 'in') return false;
       if (view === 'mapped' && !mapped) return false;
-      if (view === 'todo' && (mapped || m.state === 'post')) return false;
+      if (view === 'todo' && (mapped || m.state === 'post' || calledOff(m))) return false;
       const hay = strip(`${m.home.name} ${m.home.abbr} ${m.away.name} ${m.away.abbr} ${m.leagueName} ${m.id}`);
       return words.every((w) => hay.includes(w));
     })

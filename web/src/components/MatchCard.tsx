@@ -1,17 +1,17 @@
 import { Link } from 'react-router-dom';
 import type { BoardMatch, TeamSide } from '../../../shared/types';
-import { type GoalFlash, countdown, dayPrefix, hasScore, offShort, offStatus } from '../lib/board';
+import { type GoalFlash, calledOff, countdown, dayPrefix, hasScore, heldUp, winner } from '../lib/board';
 import { withSim } from '../lib/feed';
-import { fmtVolume, statusText } from '../lib/format';
+import { fmtVolume, kickoffTime, statusText } from '../lib/format';
 import { Crest, ProbBar, Sparkline } from './common';
 
 const FLASH_TAG = { goal: 'GOAL', missed: 'NEW SCORE', corrected: 'SCORE CORRECTED' } as const;
 
 export function MatchCard({ m, now, flash, stale }: { m: BoardMatch; now: number; flash?: GoalFlash | null; stale?: boolean }) {
-  const off = offStatus(m);
+  const held = heldUp(m);
   const kick = Date.parse(m.kickoff);
-  const soon = m.state === 'pre' && !off ? countdown(kick, now) : null;
-  const day = m.state === 'pre' && !off ? dayPrefix(kick, now) : '';
+  const soon = m.state === 'pre' && !held ? countdown(kick, now) : null;
+  const day = m.state === 'pre' && !held ? dayPrefix(kick, now) : '';
   const live = m.state === 'in';
   const side = (team: TeamSide, which: 'home' | 'away') => {
     const hit = flash && flash.kind !== 'corrected' && flash.side === which;
@@ -24,6 +24,7 @@ export function MatchCard({ m, now, flash, stale }: { m: BoardMatch; now: number
         {/* Keyed by score so the pop animation runs once per change. */}
         <div key={team.score} className={`score tabular ${hit ? 'scored' : ''}`}>
           {hasScore(m) ? team.score : ''}
+          {m.shootout && <small title="Penalty shootout">({m.shootout[which]})</small>}
         </div>
       </>
     );
@@ -31,7 +32,7 @@ export function MatchCard({ m, now, flash, stale }: { m: BoardMatch; now: number
   return (
     <Link
       to={withSim(`/match/${m.id}`)}
-      className={`card ${m.state} ${m.hot && !stale ? 'hot' : ''} ${flash ? `flash ${flash.kind}` : ''} ${off ? 'off' : ''}`}
+      className={`card ${m.state} ${m.hot && !stale ? 'hot' : ''} ${flash ? `flash ${flash.kind}` : ''}`}
     >
       <div className="card-top">
         <span className={`status ${m.state}`}>
@@ -39,6 +40,7 @@ export function MatchCard({ m, now, flash, stale }: { m: BoardMatch; now: number
           {day && `${day} `}
           {statusText(m)}
         </span>
+        {held && m.state === 'pre' && <span className="muted">was {kickoffTime(m.kickoff)}</span>}
         {soon && <span className="countdown">{soon}</span>}
         {flash && <span className={`badge-goal ${flash.kind}`}>{FLASH_TAG[flash.kind]}</span>}
         {m.hot && !stale && (
@@ -83,26 +85,23 @@ export function MatchCard({ m, now, flash, stale }: { m: BoardMatch; now: number
   );
 }
 
-/** One-line card for finished matches. */
+/** One line for a finished match, or one that was called off. */
 export function ResultRow({ m }: { m: BoardMatch }) {
-  const h = m.home.score;
-  const a = m.away.score;
-  const off = offStatus(m);
+  const off = calledOff(m);
+  const w = off ? 0 : winner(m);
   return (
-    <Link to={withSim(`/match/${m.id}`)} className="result">
-      <span className="result-status">
-        {off ? (
-          <>
-            <span className="long">{off}</span>
-            <span className="short">{offShort(off)}</span>
-          </>
-        ) : (
-          statusText(m)
+    <Link to={withSim(`/match/${m.id}`)} className={`result ${off ? 'off' : ''}`}>
+      <span className="result-status">{off ?? (m.shootout ? 'FT' : statusText(m))}</span>
+      <span className={`result-team home ${w > 0 ? 'won' : ''}`}>{m.home.name}</span>
+      <b className="tabular">
+        {off ? 'v' : `${m.home.score}–${m.away.score}`}
+        {!off && m.shootout && (
+          <small title="Penalty shootout">
+            {m.shootout.home}–{m.shootout.away} pens
+          </small>
         )}
-      </span>
-      <span className={`result-team home ${h > a ? 'won' : ''}`}>{m.home.name}</span>
-      <b className="tabular">{hasScore(m) ? `${h}–${a}` : 'v'}</b>
-      <span className={`result-team ${a > h ? 'won' : ''}`}>{m.away.name}</span>
+      </b>
+      <span className={`result-team ${w < 0 ? 'won' : ''}`}>{m.away.name}</span>
       <span className="result-league">{m.leagueName}</span>
     </Link>
   );

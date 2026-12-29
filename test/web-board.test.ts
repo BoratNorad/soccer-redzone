@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BoardMatch, BoardPayload, Trigger } from '../shared/types';
-import { countdown, dayDiff, dayLabel, diffScores, filterByLeague, goalFlash, groupBoard, leagueOptions, scoresDelayed, serverStarting, tickerItems } from '../web/src/lib/board';
+import { calledOff, countdown, dayDiff, dayLabel, diffScores, filterByLeague, goalFlash, groupBoard, hasScore, heldUp, leagueOptions, scoresDelayed, serverStarting, tickerItems, winner } from '../web/src/lib/board';
 
 const NOW = Date.parse('2026-12-29T03:00:00Z'); // 10pm on Dec 28 in New York
 const NY = 'America/New_York';
@@ -68,14 +68,39 @@ describe('groupBoard', () => {
     const g = groupBoard(list, NOW, 'volume', NY);
     expect(ids(g.live)).toEqual(['live-big', 'live-small', 'live-none']);
     expect(ids(g.soon)).toEqual(['overdue', 'soon']);
+    expect(ids(g.off)).toEqual(['off']);
+    expect(g.results.flatMap((d) => ids(d.matches))).toEqual(['done']);
     expect(g.later.map((d) => d.label)).toEqual(['Tomorrow · Tue, Dec 29']);
     expect(ids(g.later[0].matches)).toEqual(['tom-late-big', 'tom-early']);
     expect(ids(groupBoard(list, NOW, 'kickoff', NY).later[0].matches)).toEqual(['tom-early', 'tom-late-big']);
   });
   it('loses no match', () => {
     const g = groupBoard(list, NOW, 'volume', NY);
-    const n = g.live.length + g.soon.length + [...g.later, ...g.results].reduce((s, d) => s + d.matches.length, 0);
+    const n = g.live.length + g.soon.length + g.off.length + [...g.later, ...g.results].reduce((s, d) => s + d.matches.length, 0);
     expect(n).toBe(list.length);
+  });
+});
+
+describe('match phase', () => {
+  const p = (phase: BoardMatch['phase'], state: BoardMatch['state'] = 'post') => ({ ...mk('x', state, NOW), phase });
+  it('never treats a called-off match as a result, whatever state ESPN gives it', () => {
+    for (const phase of ['postponed', 'canceled', 'abandoned'] as const) {
+      expect(calledOff(p(phase))).toBeTruthy();
+      expect(hasScore(p(phase))).toBe(false);
+    }
+    expect(calledOff(p('finished'))).toBeNull();
+    expect(hasScore(p('finished'))).toBe(true);
+  });
+  it('keeps delayed and suspended matches in play', () => {
+    expect(calledOff(p('delayed', 'pre'))).toBeNull();
+    expect(heldUp(p('delayed', 'pre'))).toBe('Delayed');
+    expect(heldUp(p('suspended', 'in'))).toBe('Suspended');
+    expect(ids(groupBoard([p('delayed', 'pre')], NOW).soon)).toEqual(['x']);
+  });
+  it('lets penalties decide a level score', () => {
+    const m = mk('x', 'post', NOW, { score: [1, 1] });
+    expect(winner(m)).toBe(0);
+    expect(winner({ ...m, shootout: { home: 3, away: 4 } })).toBe(-1);
   });
 });
 

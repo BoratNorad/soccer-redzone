@@ -1,5 +1,5 @@
 import type { BoardMatch } from '../../../shared/types';
-import { offStatus } from './board';
+import { calledOff, heldUp } from './board';
 
 export function fmtVolume(v: number | null | undefined): string {
   if (v == null) return '—';
@@ -15,8 +15,8 @@ export function kickoffTime(iso: string): string {
 }
 
 export function statusText(m: BoardMatch): string {
-  const off = offStatus(m);
-  if (off) return off;
+  const special = calledOff(m) ?? heldUp(m);
+  if (special) return special;
   if (m.state === 'pre') return kickoffTime(m.kickoff);
   if (m.state === 'post') return m.clock || 'FT';
   return m.clock || 'LIVE';

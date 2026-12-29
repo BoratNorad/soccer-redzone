@@ -126,7 +126,7 @@ export function Home() {
               <span className="sort" role="group" aria-label="Sort upcoming matches">
                 {(['volume', 'kickoff'] as const).map((s) => (
                   <button key={s} aria-pressed={sort === s} onClick={() => setSort(s)}>
-                    {s === 'volume' ? 'By volume' : 'By kickoff'}
+                    {s === 'volume' ? 'Volume' : 'Kickoff'}
                   </button>
                 ))}
               </span>
@@ -137,6 +137,16 @@ export function Home() {
         </Section>
       ))}
       {upcomingCount === 0 && <div className="empty slim">Nothing else scheduled{active.length ? ' in the leagues you picked' : ''}.</div>}
+
+      {g.off.length > 0 && (
+        <Section title="Called off" count={g.off.length}>
+          <div className="results">
+            {g.off.map((m) => (
+              <ResultRow key={m.id} m={m} />
+            ))}
+          </div>
+        </Section>
+      )}
 
       {doneCount > 0 && (
         <Section
