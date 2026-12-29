@@ -24,16 +24,16 @@ const KIND_LABEL: Partial<Record<TimelineKind, string>> = {
 
 const BIG = new Set<TimelineKind>(['goal', 'own_goal', 'penalty_goal', 'red', 'penalty_awarded', 'var', 'penalty_miss']);
 
-export function Timeline({ events, match }: { events: TimelineEvent[]; match: BoardMatch }) {
-  if (!events.length) return <div className="muted">No key events yet.</div>;
+export function Timeline({ events, match, empty = 'No key events yet.' }: { events: TimelineEvent[]; match: BoardMatch; empty?: string }) {
+  if (!events.length) return <div className="panel-empty">{empty}</div>;
   return (
-    <ul className="timeline">
+    <ul className="timeline" tabIndex={0} aria-label="Key events, newest first">
       {[...events].reverse().map((e) => {
         const side = e.teamId === match.home.id ? 'home' : e.teamId === match.away.id ? 'away' : '';
         return (
           <li key={e.id} className={`${side} ${BIG.has(e.kind) ? 'big' : ''}`}>
             <span className="min tabular">{e.clock}</span>
-            <span className="ico" aria-label={e.kind}>
+            <span className="ico" role="img" aria-label={e.kind.replace(/_/g, ' ')}>
               {KIND_ICON[e.kind]}
             </span>
             <span>
@@ -47,10 +47,10 @@ export function Timeline({ events, match }: { events: TimelineEvent[]; match: Bo
   );
 }
 
-export function Commentary({ items }: { items: CommentaryItem[] }) {
-  if (!items.length) return <div className="muted">Commentary appears once the match is under way.</div>;
+export function Commentary({ items, empty = 'Commentary appears once the match is under way.' }: { items: CommentaryItem[]; empty?: string }) {
+  if (!items.length) return <div className="panel-empty">{empty}</div>;
   return (
-    <ul className="commentary">
+    <ul className="commentary" tabIndex={0} aria-label="Play-by-play, newest first">
       {items.map((c) => (
         <li key={c.seq} className={/^(goal|penalty|red-card|var)/.test(c.type ?? '') ? 'key' : ''}>
           <span className="min tabular">{c.clock}</span>
@@ -66,8 +66,8 @@ const num = (s: string) => {
   return Number.isFinite(n) ? n : 0;
 };
 
-export function Stats({ stats, match }: { stats: StatRow[]; match: BoardMatch }) {
-  if (!stats.length) return <div className="muted">Stats appear once the match is under way.</div>;
+export function Stats({ stats, match, empty = 'Stats appear once the match is under way.' }: { stats: StatRow[]; match: BoardMatch; empty?: string }) {
+  if (!stats.length) return <div className="panel-empty">{empty}</div>;
   return (
     <div>
       <div className="stat-row small" style={{ marginBottom: 10 }}>
@@ -87,8 +87,8 @@ export function Stats({ stats, match }: { stats: StatRow[]; match: BoardMatch })
               <b>{s.away}</b>
             </div>
             <div className="stat-bars">
-              <div style={{ flexGrow: h / total || 0.0001, background: 'var(--series-home)' }} />
-              <div style={{ flexGrow: a / total || 0.0001, background: 'var(--series-away)' }} />
+              {h > 0 && <div style={{ flexGrow: h / total, background: 'var(--series-home)' }} />}
+              {a > 0 && <div style={{ flexGrow: a / total, background: 'var(--series-away)' }} />}
             </div>
           </div>
         );
@@ -98,8 +98,9 @@ export function Stats({ stats, match }: { stats: StatRow[]; match: BoardMatch })
   );
 }
 
-export function Lineups({ lineups }: { lineups: Lineup[] }) {
-  if (!lineups.length) return <div className="muted">Lineups not announced yet.</div>;
+export function Lineups({ lineups, empty = 'Lineups not announced yet.' }: { lineups: Lineup[]; empty?: string }) {
+  // ESPN sometimes lists the teams before it lists any players.
+  if (!lineups.some((l) => l.players.length)) return <div className="panel-empty">{empty}</div>;
   return (
     <div className="lineups">
       {lineups.map((l) => (
@@ -111,19 +112,20 @@ export function Lineups({ lineups }: { lineups: Lineup[] }) {
             {l.players.filter((p) => p.starter).map((p) => (
               <li key={p.name}>
                 <span className="num tabular">{p.jersey}</span>
-                <span>
-                  {p.name} {p.subbedOut && <span title="Subbed off">🔻</span>}
+                <span className="pname">
+                  {p.name} {p.subbedOut && <span role="img" aria-label="subbed off" title="Subbed off">🔻</span>}
                 </span>
                 <span className="pos">{p.position}</span>
               </li>
             ))}
           </ul>
+          {l.players.length > 0 && !l.players.some((p) => p.starter) && <div className="panel-empty">Squad listed, starting lineup not confirmed.</div>}
           <ul className="subs">
             {l.players.filter((p) => !p.starter).map((p) => (
               <li key={p.name}>
                 <span className="num tabular">{p.jersey}</span>
-                <span>
-                  {p.name} {p.subbedIn && <span title="Came on">🔺</span>}
+                <span className="pname">
+                  {p.name} {p.subbedIn && <span role="img" aria-label="came on" title="Came on">🔺</span>}
                 </span>
                 <span className="pos">SUB</span>
               </li>
