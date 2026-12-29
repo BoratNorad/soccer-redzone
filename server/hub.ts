@@ -15,21 +15,41 @@ import type {
   TriggerKind,
   UnmatchedEntry,
 } from '../shared/types';
-import { ParsedSummary, RawPlay, triggerKind, triggerLabel } from './plays';
+import { ParsedSummary, RawPlay, clockToMinute, triggerKind, triggerLabel } from './plays';
+import { REVOKE_CONFIRM_MS, ScoreState, newScoreState, readScore } from './score';
 import type { PolyGame } from './sources/polymarket';
 import type { DataStore } from './store';
 
-const HISTORY_MAX = 600;
+const HISTORY_MAX = 900; // 15s polling through extra time and penalties
 const TRIGGER_TTL_MS = 3 * 3600_000;
 const SWING_WINDOW_MS = 2 * 60_000;
 const SWING_POINTS = 8;
 const HOT_WINDOW_MS = 5 * 60_000;
 const HOT_POINTS = 10;
+const SPARK_POINTS = 32;
+/** CLOB midpoints win over Gamma prices while they are this fresh. */
+const MIDPOINT_FRESH_MS = 90_000;
+/** 1X2 midpoints should add up to ~1; an empty book gives 0.5 for everything. */
+const MIDPOINT_SUM = [0.85, 1.15];
+/** A fixture missing from the feed is kept this long (live matches longer) in case it comes back. */
+const MISSING_MS = 5 * 60_000;
+const MISSING_LIVE_MS = 20 * 60_000;
+/** Neither feed may move a match back a state (in -> pre, post -> in) this soon after it advanced. */
+const STATE_HOLD_MS = 90_000;
+/** After an outage, plays this many match minutes behind the clock are old news, not moments. */
+const STALE_PLAY_MIN = 6;
+const SUMMARY_GAP_MS = 150_000;
+const GAME_KEEP_MS = 14 * 3600_000;
+const BOARD_MIN_MS = { live: 3_000, sim: 1_000 };
+const STATE_RANK = { pre: 0, in: 1, post: 2 } as const;
 
 interface DetectorState {
   seen: Set<string>;
   playsInit: boolean; // first summary seen (its plays are history, not moments)
-  goalsAccounted: number;
+  score: ScoreState; // accepted score; what the board shows
+  summaryAt: number; // last summary
+  playGoals: number; // goals fired from a play before the score moved
+  playGoalAt: number;
   lateCloseFired: boolean;
   lastSwingAt: number;
 }
@@ -37,7 +57,23 @@ interface DetectorState {
 interface InternalTrigger extends Trigger {
   playId?: string;
   fromScore?: boolean;
+  voided?: boolean; // the goal was disallowed: don't attach a later scorer to it
 }
+
+interface PriceState {
+  probs: Probs;
+  at: number;
+  src: 'gamma' | 'clob' | 'sim';
+}
+
+export type SummaryUpdate = ParsedSummary & {
+  scores?: { home: number; away: number };
+  shootout?: { home: number; away: number };
+  clock?: string;
+  minute?: number;
+  /** Status from the summary header, when it has one. */
+  core?: Partial<Pick<MatchCore, 'state' | 'clock' | 'minute' | 'period' | 'phase' | 'statusDetail'>>;
+};
 
 export class Hub extends EventEmitter {
   readonly cores = new Map<string, MatchCore>();
@@ -45,7 +81,8 @@ export class Hub extends EventEmitter {
   readonly games = new Map<string, PolyGame>(); // gameId -> game
   private gamesByCode = new Map<string, Set<string>>();
   private link = new Map<string, string>(); // espn id -> gameId
-  private gameProbs = new Map<string, Probs>(); // gameId -> latest probs (midpoints override gamma)
+  private prices = new Map<string, PriceState>(); // gameId -> latest probs (fresh midpoints override gamma)
+  private priceSrc = new Map<string, { src: string; since: number }>(); // espn id -> source of its history
   private history = new Map<string, ProbPoint[]>(); // espn id -> history
   private details = new Map<string, MatchDetail>();
   private detector = new Map<string, DetectorState>();
@@ -53,6 +90,13 @@ export class Hub extends EventEmitter {
   private unmatched: UnmatchedEntry[] = [];
   private unmatchedLogged = new Set<string>();
   private boardTimer: NodeJS.Timeout | null = null;
+  private boardDue = 0;
+  private boardSentAt = 0;
+  private missingSince = new Map<string, number>();
+  private stateAt = new Map<string, number>(); // espn id -> when it last advanced pre -> in -> post
+  private summaryClockAt = new Map<string, number>();
+  private viewedAt = new Map<string, number>();
+  private linkSig = '';
   private seq = 0;
 
   constructor(
@@ -64,7 +108,7 @@ export class Hub extends EventEmitter {
   ) {
     super();
     this.setMaxListeners(0);
-    data.onChange(() => this.boardChanged());
+    data.onChange(() => this.boardChanged(true));
   }
 
   // ---------------- ESPN ----------------
@@ -72,32 +116,91 @@ export class Hub extends EventEmitter {
   /** Replace all fixtures of one league with a fresh scoreboard. */
   setScoreboard(league: string, cores: MatchCore[], now = Date.now()) {
     const ids = new Set(cores.map((c) => c.id));
-    for (const old of this.leagueOf.get(league) ?? []) if (!ids.has(old)) this.cores.delete(old);
+    for (const old of this.leagueOf.get(league) ?? []) if (!ids.has(old)) this.forget(old);
     this.leagueOf.set(league, ids);
-    for (const c of cores) {
-      const prev = this.cores.get(c.id);
-      // The summary poll is faster; don't let a slightly older scoreboard roll the clock back.
-      const merged = prev && prev.state === 'in' && c.state === 'in' && prev.minute > c.minute ? { ...c, clock: prev.clock, minute: prev.minute } : c;
-      this.cores.set(c.id, merged);
-      this.onScore(merged, now);
-    }
-    this.relink();
+    for (const c of cores) this.applyCore(c, now);
+    this.relink(now);
     this.boardChanged();
   }
 
-  setSummary(id: string, s: ParsedSummary & { status?: unknown; scores?: { home: number; away: number }; clock?: string; minute?: number }, now = Date.now()) {
-    const core = this.cores.get(id);
-    this.detectPlays(id, s.plays, now);
-    if (core && s.scores) {
-      const updated: MatchCore = {
-        ...core,
-        home: { ...core.home, score: s.scores.home },
-        away: { ...core.away, score: s.scores.away },
-        ...(s.clock ? { clock: s.clock, minute: s.minute ?? core.minute } : {}),
-      };
-      this.cores.set(id, updated);
-      this.onScore(updated, now);
+  /**
+   * Replace the whole board (live polling). A fixture that is missing from the feed is dropped only
+   * after a grace period, so one bad response can't make a match vanish.
+   */
+  setFixtures(cores: MatchCore[], now = Date.now()) {
+    const ids = new Set(cores.map((c) => c.id));
+    for (const [id, c] of [...this.cores]) {
+      if (ids.has(id)) {
+        this.missingSince.delete(id);
+        continue;
+      }
+      const since = this.missingSince.get(id) ?? now;
+      this.missingSince.set(id, since);
+      if (now - since > (c.state === 'in' ? MISSING_LIVE_MS : MISSING_MS)) this.forget(id);
     }
+    for (const c of cores) this.applyCore(c, now);
+    this.relink(now);
+    this.boardChanged();
+  }
+
+  private forget(id: string) {
+    for (const m of [this.cores, this.missingSince, this.stateAt, this.summaryClockAt, this.viewedAt, this.priceSrc, this.history, this.details, this.detector]) m.delete(id);
+  }
+
+  /** Merge a scoreboard row into what we know (the summary poll may be ahead of it). */
+  private applyCore(c: MatchCore, now: number) {
+    const prev = this.cores.get(c.id);
+    let next = c;
+    if (prev) {
+      const heldBack = STATE_RANK[c.state] < STATE_RANK[prev.state] && now - (this.stateAt.get(c.id) ?? -Infinity) < STATE_HOLD_MS;
+      // Don't let a slightly older scoreboard roll the clock back. The clock legitimately goes back
+      // at the break (45'+5' -> HT -> 46'), so only compare inside one half.
+      const summaryFresh = this.sim || now - (this.summaryClockAt.get(c.id) ?? -Infinity) < 45_000;
+      const olderClock = prev.state === 'in' && c.state === 'in' && prev.period === c.period && c.clock !== 'HT' && prev.clock !== 'HT' && prev.minute > c.minute && summaryFresh;
+      if (heldBack) next = { ...prev, home: c.home, away: c.away, kickoff: c.kickoff };
+      else if (olderClock) next = { ...c, clock: prev.clock, minute: prev.minute };
+    }
+    this.commit(next, prev, now);
+  }
+
+  /** Store a match after running its score through the goal detector. */
+  private commit(next: MatchCore, prev: MatchCore | undefined, now: number, hasScore = true) {
+    if (prev && STATE_RANK[next.state] > STATE_RANK[prev.state]) this.stateAt.set(next.id, now);
+    const fresh = !this.detector.has(next.id);
+    const d = this.det(next.id, next, now);
+    const result = fresh || !hasScore ? { goals: 0, revoked: false } : readScore(d.score, { home: next.home.score, away: next.away.score }, now, this.sim ? 0 : REVOKE_CONFIRM_MS);
+    // The board shows the accepted score, not the raw reading.
+    const core: MatchCore = {
+      ...next,
+      home: { ...next.home, score: d.score.home },
+      away: { ...next.away, score: d.score.away },
+    };
+    this.cores.set(core.id, core);
+    if (!fresh) this.onScore(core, prev, d, result, now);
+    if (prev && (prev.state !== core.state || prev.home.score !== core.home.score || prev.away.score !== core.away.score)) this.boardChanged(true);
+  }
+
+  setSummary(id: string, s: SummaryUpdate, now = Date.now()) {
+    const core = this.cores.get(id);
+    if (!core) return; // dropped off the board while the request was in flight
+    this.detectPlays(id, s.plays, now, s.scores);
+    const u = s.core ?? { clock: s.clock, minute: s.minute };
+    // The summary may start or finish a match, but a lagging one can't reopen it.
+    const behind = u.state != null && STATE_RANK[u.state] < STATE_RANK[core.state];
+    const status = behind ? {} : Object.fromEntries(Object.entries(u).filter(([, v]) => v != null && v !== ''));
+    if (Object.keys(status).length) this.summaryClockAt.set(id, now);
+    this.commit(
+      {
+        ...core,
+        ...status,
+        ...(s.shootout ? { shootout: s.shootout } : {}),
+        home: { ...core.home, score: s.scores?.home ?? core.home.score },
+        away: { ...core.away, score: s.scores?.away ?? core.away.score },
+      },
+      core,
+      now,
+      !!s.scores,
+    );
     this.details.set(id, {
       id,
       timeline: s.timeline,
@@ -114,17 +217,29 @@ export class Hub extends EventEmitter {
   // ---------------- Polymarket ----------------
 
   setGames(code: string, games: PolyGame[], now = Date.now()) {
-    for (const old of this.gamesByCode.get(code) ?? []) this.games.delete(old);
-    this.gamesByCode.set(code, new Set(games.map((g) => g.gameId)));
+    const ids = new Set(games.map((g) => g.gameId));
+    for (const old of this.gamesByCode.get(code) ?? []) {
+      if (ids.has(old)) continue;
+      // Gamma stops listing a game once its markets close; keep its volume and last price on the board.
+      const g = this.games.get(old);
+      if (!this.sim && g && now > g.kickoff && now - g.kickoff < GAME_KEEP_MS) ids.add(old);
+      else {
+        this.games.delete(old);
+        this.prices.delete(old);
+      }
+    }
+    this.gamesByCode.set(code, ids);
     for (const g of games) {
       this.games.set(g.gameId, g);
-      // Gamma prices are the fallback; CLOB midpoints (more frequent) override.
-      if (g.probs && !this.gameProbs.has(g.gameId)) this.gameProbs.set(g.gameId, g.probs);
+      // Gamma prices are refreshed on every poll, unless a recent CLOB midpoint is available.
+      const cur = this.prices.get(g.gameId);
+      const better = cur && cur.src !== 'gamma' && now - cur.at < MIDPOINT_FRESH_MS;
+      if (g.probs && !better) this.prices.set(g.gameId, { probs: g.probs, at: now, src: 'gamma' });
     }
-    this.relink();
+    this.relink(now);
     for (const [espnId, gameId] of this.link) {
-      const g = this.games.get(gameId);
-      if (g?.probs) this.recordProbs(espnId, this.gameProbs.get(gameId) ?? g.probs, now);
+      const p = this.prices.get(gameId);
+      if (p && this.games.get(gameId)?.sportCode === code) this.recordProbs(espnId, p.probs, now, p.src);
     }
     this.boardChanged();
   }
@@ -151,9 +266,10 @@ export class Hub extends EventEmitter {
       const d = g.tokens.draw ? mids[g.tokens.draw] : undefined;
       const a = g.tokens.away ? mids[g.tokens.away] : undefined;
       if (h == null || d == null || a == null) continue;
+      if (h + d + a < MIDPOINT_SUM[0] || h + d + a > MIDPOINT_SUM[1]) continue;
       const probs = { home: h, draw: d, away: a };
-      this.gameProbs.set(gameId, probs);
-      this.recordProbs(espnId, probs, now);
+      this.prices.set(gameId, { probs, at: now, src: 'clob' });
+      this.recordProbs(espnId, probs, now, 'clob');
     }
     this.boardChanged();
   }
@@ -161,16 +277,18 @@ export class Hub extends EventEmitter {
   /** Directly set probabilities for a match (simulator). */
   setMatchProbs(espnId: string, probs: Probs, now = Date.now()) {
     const gameId = this.link.get(espnId);
-    if (gameId) this.gameProbs.set(gameId, probs);
-    this.recordProbs(espnId, probs, now);
+    if (gameId) this.prices.set(gameId, { probs, at: now, src: 'sim' });
+    this.recordProbs(espnId, probs, now, 'sim');
   }
 
-  private recordProbs(espnId: string, p: Probs, now: number) {
+  private recordProbs(espnId: string, p: Probs, now: number, src: PriceState['src']) {
     const core = this.cores.get(espnId);
     if (!core || core.state !== 'in') return; // history is "during the match"
+    // Gamma and CLOB can quote a thin market differently; switching source is not a market swing.
+    if (this.priceSrc.get(espnId)?.src !== src) this.priceSrc.set(espnId, { src, since: now });
     const hist = this.history.get(espnId) ?? [];
     const last = hist[hist.length - 1];
-    const point: ProbPoint = { t: now, minute: core.minute, home: p.home, draw: p.draw, away: p.away };
+    const point: ProbPoint = { t: now, minute: core.minute, home: round4(p.home), draw: round4(p.draw), away: round4(p.away) };
     // Keep points >=5s apart, but always let the newest point carry the latest price.
     const anchor = hist.length >= 2 ? hist[hist.length - 2].t : -Infinity;
     if (last && now - anchor < 5_000) hist[hist.length - 1] = point;
@@ -179,8 +297,8 @@ export class Hub extends EventEmitter {
     this.history.set(espnId, hist);
 
     // Swing trigger: >8 points within 2 minutes, at most once per 3 minutes per match.
-    const det = this.det(espnId, core);
-    const swing = maxSwing(hist, SWING_WINDOW_MS, now);
+    const det = this.det(espnId, core, now);
+    const swing = this.swing(espnId, SWING_WINDOW_MS, now);
     if (swing.points > SWING_POINTS && now - det.lastSwingAt > 3 * 60_000) {
       det.lastSwingAt = now;
       const team = swing.outcome === 'home' ? core.home.short : core.away.short;
@@ -188,12 +306,27 @@ export class Hub extends EventEmitter {
     }
   }
 
+  private swing(espnId: string, windowMs: number, now: number) {
+    const since = this.priceSrc.get(espnId)?.since ?? 0;
+    return maxSwing(this.history.get(espnId) ?? [], Math.min(windowMs, now - since), now);
+  }
+
   // ---------------- Triggers ----------------
 
-  private det(id: string, core?: MatchCore): DetectorState {
+  private det(id: string, core: MatchCore, now: number): DetectorState {
     let d = this.detector.get(id);
     if (!d) {
-      d = { seen: new Set(), playsInit: false, goalsAccounted: core ? core.home.score + core.away.score : 0, lateCloseFired: false, lastSwingAt: 0 };
+      // First sight of a match (new, or the server restarted): goals so far are history.
+      d = {
+        seen: new Set(),
+        playsInit: false,
+        score: newScoreState({ home: core.home.score, away: core.away.score }, now),
+        summaryAt: now,
+        playGoals: 0,
+        playGoalAt: 0,
+        lateCloseFired: isLateClose(core.minute, core.home.score, core.away.score, core.state === 'in'),
+        lastSwingAt: 0,
+      };
       this.detector.set(id, d);
     }
     return d;
@@ -205,6 +338,7 @@ export class Hub extends EventEmitter {
     this.triggers.push(t);
     this.triggers = this.triggers.filter((x) => now - x.at < TRIGGER_TTL_MS).slice(-2000);
     this.emit('trigger', publicTrigger(t));
+    this.boardChanged(true);
     return t;
   }
 
@@ -212,33 +346,50 @@ export class Hub extends EventEmitter {
     return this.triggers.filter((t) => t.matchId === matchId && t.kind === kind && now - t.at <= withinMs);
   }
 
-  private detectPlays(id: string, plays: RawPlay[], now: number) {
-    const known = this.det(id, this.cores.get(id));
+  private detectPlays(id: string, plays: RawPlay[], now: number, header?: { home: number; away: number }) {
+    const core = this.cores.get(id)!;
+    const known = this.det(id, core, now);
+    const gap = now - known.summaryAt > SUMMARY_GAP_MS;
+    known.summaryAt = now;
     if (!known.playsInit) {
       // First summary of this match: everything so far is history, not a "moment".
       known.playsInit = true;
       for (const p of plays) known.seen.add(p.id);
       return;
     }
+    if (now - known.playGoalAt > 60_000) known.playGoals = 0;
     for (const p of plays) {
       if (known.seen.has(p.id)) continue;
-      known.seen.add(p.id);
       const kind = triggerKind(p);
-      if (!kind) continue;
+      const minute = clockToMinute(p.clock);
+      const backfill = gap && core.state !== 'pre' && core.clock !== 'HT' && minute != null && core.minute - minute > STALE_PLAY_MIN;
+      if (!kind || backfill) {
+        known.seen.add(p.id);
+        continue;
+      }
       const label = triggerLabel(kind, p);
       if (kind === 'goal') {
         // A scoreboard-detected goal may already be waiting for its details: relabel it.
-        const pending = this.recent(id, 'goal', 5 * 60_000, now).find((t) => t.fromScore && !t.playId);
+        const pending = this.recent(id, 'goal', 5 * 60_000, now).find(
+          (t) => t.fromScore && !t.playId && !t.voided && (minute == null || t.minute == null || t.minute - minute <= STALE_PLAY_MIN),
+        );
         if (pending) {
           pending.label = label;
           pending.playId = p.id;
           this.emit('trigger', publicTrigger(pending));
+        } else if (header && header.home + header.away <= known.score.home + known.score.away + known.playGoals) {
+          // More goal plays than goals: ESPN re-issued the play, or the score hasn't moved yet.
+          // Leave it unseen; if the score does move, the play is matched to it on the next poll.
+          continue;
         } else {
-          known.goalsAccounted++;
+          known.playGoals++;
+          known.playGoalAt = now;
           this.addTrigger(id, 'goal', label, now, { playId: p.id });
         }
+        known.seen.add(p.id);
         continue;
       }
+      known.seen.add(p.id);
       // ESPN posts penalty awards and VAR checks as pairs of lines; keep one per 90s.
       if ((kind === 'penalty' || kind === 'var') && this.recent(id, kind, 90_000, now).length) continue;
       this.addTrigger(id, kind, label, now, { playId: p.id });
@@ -246,20 +397,23 @@ export class Hub extends EventEmitter {
   }
 
   /** Score changes (from scoreboard or summary header) and the 85'+ close-game state. */
-  private onScore(core: MatchCore, now: number) {
-    const fresh = !this.detector.has(core.id);
-    const d = this.det(core.id, core);
-    if (fresh) return;
-    const total = core.home.score + core.away.score;
-    if (total > d.goalsAccounted && core.state === 'in') {
-      for (let i = d.goalsAccounted; i < total; i++) {
-        this.addTrigger(core.id, 'goal', `GOAL — ${core.home.abbr} ${core.home.score}-${core.away.score} ${core.away.abbr}`, now, { fromScore: true });
-      }
+  private onScore(core: MatchCore, prev: MatchCore | undefined, d: DetectorState, r: { goals: number; revoked: boolean }, now: number) {
+    const line = `${core.home.abbr} ${core.home.score}-${core.away.score} ${core.away.abbr}`;
+    // A last-gasp goal can arrive in the same poll as the final whistle.
+    const playing = core.state === 'in' || (core.state === 'post' && (prev?.state === 'in' || now - (this.stateAt.get(core.id) ?? -Infinity) < 3 * 60_000));
+    if (r.goals > 0) {
+      const already = now - d.playGoalAt <= 60_000 ? Math.min(d.playGoals, r.goals) : 0;
+      d.playGoals -= already;
+      if (playing) for (let i = already; i < r.goals; i++) this.addTrigger(core.id, 'goal', `GOAL — ${line}`, now, { fromScore: true });
     }
-    d.goalsAccounted = Math.max(d.goalsAccounted, total);
+    if (r.revoked) {
+      d.playGoals = 0;
+      for (const t of this.recent(core.id, 'goal', 10 * 60_000, now)) if (!t.playId) t.voided = true;
+      if (playing && !this.recent(core.id, 'var', 3 * 60_000, now).length) this.addTrigger(core.id, 'var', `Goal ruled out — ${line}`, now);
+    }
     if (!d.lateCloseFired && isLateClose(core.minute, core.home.score, core.away.score, core.state === 'in')) {
       d.lateCloseFired = true;
-      this.addTrigger(core.id, 'late_close', `Tight finish — ${core.home.abbr} ${core.home.score}-${core.away.score} ${core.away.abbr} ${core.minute}'`, now);
+      this.addTrigger(core.id, 'late_close', `Tight finish — ${line} ${core.minute}'`, now);
     }
   }
 
@@ -272,6 +426,14 @@ export class Hub extends EventEmitter {
   relink(now = Date.now()) {
     const games = [...this.games.values()];
     const cores = [...this.cores.values()];
+    // Comparing every game with every fixture is expensive; skip it when nothing relevant changed.
+    const sig = JSON.stringify([
+      this.matcher.version,
+      games.map((g) => [g.gameId, g.kickoff, g.ended, g.homeNames, g.awayNames]),
+      cores.map((c) => [c.id, c.kickoff, c.home.name, c.away.name]),
+    ]);
+    if (sig === this.linkSig) return;
+    this.linkSig = sig;
     const res = linkFixtures(
       this.matcher,
       games.map((g) => ({ key: g.gameId, home: g.homeNames, away: g.awayNames, kickoff: g.kickoff })),
@@ -331,12 +493,23 @@ export class Hub extends EventEmitter {
 
   // ---------------- Read model ----------------
 
-  private boardChanged() {
-    if (this.boardTimer) return;
+  /**
+   * Announce a new board. Goals and state changes go out within 300ms; routine updates (prices,
+   * clocks) are batched, because every viewer gets the full board each time.
+   */
+  private boardChanged(urgent = false) {
+    const now = Date.now();
+    const due = urgent ? now + 300 : Math.max(now + 300, this.boardSentAt + (this.sim ? BOARD_MIN_MS.sim : BOARD_MIN_MS.live));
+    if (this.boardTimer) {
+      if (due >= this.boardDue) return;
+      clearTimeout(this.boardTimer);
+    }
+    this.boardDue = due;
     this.boardTimer = setTimeout(() => {
       this.boardTimer = null;
+      this.boardSentAt = Date.now();
       this.emit('board');
-    }, 300);
+    }, due - now);
   }
 
   delayFor(id: string): number {
@@ -351,7 +524,7 @@ export class Hub extends EventEmitter {
       const gameId = this.link.get(c.id);
       const g = gameId ? this.games.get(gameId) : undefined;
       const hist = this.history.get(c.id) ?? [];
-      const hot5 = maxSwing(hist, HOT_WINDOW_MS, now);
+      const hot5 = this.swing(c.id, HOT_WINDOW_MS, now);
       const lastKey = this.details.get(c.id)?.timeline.filter((e) => e.kind !== 'period').at(-1);
       matches.push({
         ...c,
@@ -361,13 +534,13 @@ export class Hub extends EventEmitter {
               slug: g.slug,
               title: g.title,
               volume24h: g.volume24h,
-              probs: this.gameProbs.get(g.gameId) ?? g.probs,
+              probs: this.prices.get(g.gameId)?.probs ?? g.probs,
               url: g.url,
-              updatedAt: now,
+              updatedAt: this.prices.get(g.gameId)?.at ?? now,
             }
           : null,
         volumeRank: null,
-        spark: downsample(hist, 48),
+        spark: downsample(hist, SPARK_POINTS),
         hot: c.state === 'in' && hot5.points > HOT_POINTS,
         swing5m: Math.round(hot5.points * 10) / 10,
         streams: this.data.streamsFor(c.id),
@@ -399,8 +572,25 @@ export class Hub extends EventEmitter {
     return { ...d, history };
   }
 
-  liveMatchIds(): { id: string; league: string }[] {
-    return [...this.cores.values()].filter((c) => c.state === 'in').map((c) => ({ id: c.id, league: c.league }));
+  // ---- Poll scheduling hints ----
+
+  /** Someone is looking at this match: fetch its details, and often. */
+  view(id: string, now = Date.now()) {
+    if (this.cores.has(id)) this.viewedAt.set(id, now);
+  }
+  isViewed(id: string, now = Date.now()) {
+    return now - (this.viewedAt.get(id) ?? -Infinity) < 40_000;
+  }
+  /** When the match kicked off or ended, if we saw it happen. */
+  stateChangedAt(id: string) {
+    return this.stateAt.get(id) ?? null;
+  }
+  /** A goal is waiting for its scorer, or a lower score for confirmation. */
+  needsDetail(id: string, now = Date.now()) {
+    return this.detector.get(id)?.score.lowSince != null || this.recent(id, 'goal', 3 * 60_000, now).some((t) => t.fromScore && !t.playId && !t.voided);
+  }
+  volumeOf(id: string) {
+    return this.games.get(this.link.get(id) ?? '')?.volume24h ?? -1;
   }
 
   reset() {
@@ -409,7 +599,9 @@ export class Hub extends EventEmitter {
     this.games.clear();
     this.gamesByCode.clear();
     this.link.clear();
-    this.gameProbs.clear();
+    this.prices.clear();
+    for (const m of [this.priceSrc, this.missingSince, this.stateAt, this.summaryClockAt, this.viewedAt]) m.clear();
+    this.linkSig = '';
     this.history.clear();
     this.details.clear();
     this.detector.clear();
@@ -421,6 +613,10 @@ export class Hub extends EventEmitter {
 
 function publicTrigger(t: InternalTrigger): Trigger {
   return { id: t.id, matchId: t.matchId, kind: t.kind, at: t.at, minute: t.minute, label: t.label };
+}
+
+function round4(x: number) {
+  return Math.round(x * 1e4) / 1e4;
 }
 
 function downsample(points: ProbPoint[], n: number): ProbPoint[] {
