@@ -176,7 +176,13 @@ export class PolymarketSource {
 
   async seriesFor(code: string): Promise<string[]> {
     if (Date.now() - this.seriesFetchedAt > 6 * 3600_000 || !this.seriesByCode.size) {
-      const sports = await this.gamma.json<GammaSport[]>(`${this.gammaBase}/sports`);
+      let sports: GammaSport[];
+      try {
+        sports = await this.gamma.json<GammaSport[]>(`${this.gammaBase}/sports`, {}, 'sports');
+      } catch (e) {
+        if (this.seriesByCode.size) return this.seriesByCode.get(code) ?? []; // keep using the old list
+        throw e;
+      }
       this.seriesByCode.clear();
       for (const s of sports) {
         const ids = String(s.series ?? '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -187,22 +193,24 @@ export class PolymarketSource {
     return this.seriesByCode.get(code) ?? [];
   }
 
-  /** Games for one Polymarket sport code ending between now-8h and now+30h. */
+  /** Games for one Polymarket sport code kicking off between now-14h and now+30h (endDate = kickoff). */
   async gamesFor(code: string): Promise<PolyGame[]> {
     const series = await this.seriesFor(code);
     const now = Date.now();
-    const min = new Date(now - 8 * 3600_000).toISOString();
+    const min = new Date(now - 14 * 3600_000).toISOString();
     const max = new Date(now + 30 * 3600_000).toISOString();
-    const events: GammaEvent[] = [];
+    const events = new Map<string, GammaEvent>(); // by id: pages can shift between requests
     for (const id of series) {
+      // Gamma caps a page at 100 events whatever the limit (verified), so a full page means more.
       for (let offset = 0; offset < 1000; offset += 100) {
         const url = `${this.gammaBase}/events?series_id=${id}&closed=false&end_date_min=${min}&end_date_max=${max}&limit=100&offset=${offset}`;
-        const page = await this.gamma.json<GammaEvent[]>(url);
-        events.push(...page);
+        const page = await this.gamma.json<GammaEvent[]>(url, {}, code);
+        if (!Array.isArray(page)) throw new Error(`Polymarket ${code}: unexpected response`);
+        for (const e of page) events.set(e.id, e);
         if (page.length < 100) break;
       }
     }
-    return eventsToGames(events, code);
+    return eventsToGames([...events.values()], code);
   }
 
   /** Batch midpoints from the CLOB: token id -> price. */

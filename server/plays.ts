@@ -53,6 +53,8 @@ export function timelineKind(p: RawPlay): TimelineKind | null {
 
 /** Which RedZone trigger (if any) a new play fires. */
 export function triggerKind(p: RawPlay): TriggerKind | null {
+  // Shootout kicks use the same play types as in-game penalties but don't change the score.
+  if (p.period === 5) return p.type.startsWith('penalty---') ? 'penalty' : null;
   const k = timelineKind(p);
   if (k === 'goal' || k === 'own_goal' || k === 'penalty_goal') return 'goal';
   if (k === 'penalty_awarded') return 'penalty';
@@ -85,6 +87,7 @@ export function triggerLabel(kind: TriggerKind, p: RawPlay): string {
       if (p.type === 'own-goal') return `OWN GOAL — ${name} ${min}`.trim();
       return `GOAL — ${name} ${min}${p.type === 'penalty---scored' ? ' (pen)' : ''}`.trim();
     case 'penalty': {
+      if (p.period === 5) return `Penalty shootout — ${name} ${p.type === 'penalty---scored' ? 'scores' : 'misses'}`;
       const team = p.text.match(/^Penalty ([^.]+)\.\s/)?.[1];
       return `Penalty awarded${team && !/^conceded/.test(team) ? ` — ${team}` : ''} ${min}`.trim();
     }

@@ -2,6 +2,23 @@
 
 export type MatchState = 'pre' | 'in' | 'post';
 
+/**
+ * Finer than MatchState. Note ESPN reports postponed/canceled/abandoned matches with state "post"
+ * and a 0-0 score, so check `phase` before showing them as a result.
+ */
+export type MatchPhase =
+  | 'scheduled'
+  | 'delayed'
+  | 'live'
+  | 'halftime'
+  | 'extra_time'
+  | 'shootout'
+  | 'suspended'
+  | 'finished'
+  | 'postponed'
+  | 'canceled'
+  | 'abandoned';
+
 export interface TeamSide {
   id: string;
   name: string; // ESPN displayName
@@ -54,6 +71,9 @@ export interface MatchCore {
   statusDetail: string;
   home: TeamSide;
   away: TeamSide;
+  phase?: MatchPhase;
+  shootout?: { home: number; away: number }; // penalty-shootout score, once there is one
+  broadcasts?: string[]; // US channels/streams per ESPN, e.g. ["Peacock"]; absent when ESPN lists none
 }
 
 export interface BoardMatch extends MatchCore {
