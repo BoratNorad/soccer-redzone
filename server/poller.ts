@@ -73,6 +73,7 @@ export class Poller {
   private leagueRefs = new Map<string, LeagueRef>(); // ESPN numeric id -> league
   private unresolved: string[] = [];
   private codeAt = new Map<string, number>(); // Polymarket code -> last poll
+  private handedOver = new WeakSet<MatchCore>(); // rows the hub already has
   private allFeedFails = 0;
   private fallbackAt = 0;
 
@@ -135,7 +136,9 @@ export class Poller {
     if (!changed) return;
     const byId = new Map<string, MatchCore>();
     for (const { cores } of this.days.values()) for (const c of cores) if (inWindow(c, now)) byId.set(c.id, c);
-    this.hub.setFixtures([...byId.values()]);
+    // One day (or league) can be fresh while another still holds rows from before an outage.
+    this.hub.setFixtures([...byId.values()], Date.now(), this.handedOver);
+    for (const c of byId.values()) this.handedOver.add(c);
     for (const id of [...this.summaryAt.keys()]) if (!this.hub.cores.has(id)) this.summaryAt.delete(id);
   }
 
@@ -151,6 +154,8 @@ export class Poller {
       if (!(e instanceof BackoffError)) this.allFeedFails++;
       logErr(`scoreboard ${day}`, e);
     }
+    // Told to slow down: asking the same host league by league would ignore that.
+    if (this.espn.scoreboardFeed.rateLimited()) return null;
     if (this.allFeedFails < ALL_FEED_FAILS || (now - this.fallbackAt < FALLBACK_MS && this.fallbackAt !== now)) return null;
     this.fallbackAt = now;
     const out = new Map(have.map((c) => [c.id, c]));

@@ -16,7 +16,7 @@ import type {
   UnmatchedEntry,
 } from '../shared/types';
 import { ParsedSummary, RawPlay, clockToMinute, triggerKind, triggerLabel } from './plays';
-import { REVOKE_CONFIRM_MS, ScoreState, newScoreState, readScore } from './score';
+import { REVOKE_CONFIRM_MS, ScoreFeed, ScoreState, afterGap, newScoreState, readScore, unsettled } from './score';
 import type { PolyGame } from './sources/polymarket';
 import type { DataStore } from './store';
 
@@ -39,12 +39,15 @@ const STATE_HOLD_MS = 90_000;
 /** After an outage, plays this many match minutes behind the clock are old news, not moments. */
 const STALE_PLAY_MIN = 6;
 const SUMMARY_GAP_MS = 150_000;
+/** A goal play that no score change claims within this time belongs to a goal already counted. */
+const UNCLAIMED_PLAY_MS = 60_000;
 const GAME_KEEP_MS = 14 * 3600_000;
 const BOARD_MIN_MS = { live: 3_000, sim: 1_000 };
 const STATE_RANK = { pre: 0, in: 1, post: 2 } as const;
 
 interface DetectorState {
   seen: Set<string>;
+  unclaimed: Map<string, number>; // goal plays without a matching score change yet -> first seen
   playsInit: boolean; // first summary seen (its plays are history, not moments)
   score: ScoreState; // accepted score; what the board shows
   summaryAt: number; // last summary
@@ -127,7 +130,8 @@ export class Hub extends EventEmitter {
    * Replace the whole board (live polling). A fixture that is missing from the feed is dropped only
    * after a grace period, so one bad response can't make a match vanish.
    */
-  setFixtures(cores: MatchCore[], now = Date.now()) {
+  /** `old`: rows handed over before. Those matches stay on the board, but that is no new reading. */
+  setFixtures(cores: MatchCore[], now = Date.now(), old?: { has(c: MatchCore): boolean }) {
     const ids = new Set(cores.map((c) => c.id));
     for (const [id, c] of [...this.cores]) {
       if (ids.has(id)) {
@@ -138,7 +142,7 @@ export class Hub extends EventEmitter {
       this.missingSince.set(id, since);
       if (now - since > (c.state === 'in' ? MISSING_LIVE_MS : MISSING_MS)) this.forget(id);
     }
-    for (const c of cores) this.applyCore(c, now);
+    for (const c of cores) if (!old?.has(c) || !this.cores.has(c.id)) this.applyCore(c, now);
     this.relink(now);
     this.boardChanged();
   }
@@ -160,15 +164,15 @@ export class Hub extends EventEmitter {
       if (heldBack) next = { ...prev, home: c.home, away: c.away, kickoff: c.kickoff };
       else if (olderClock) next = { ...c, clock: prev.clock, minute: prev.minute };
     }
-    this.commit(next, prev, now);
+    this.commit(next, prev, now, 'board');
   }
 
   /** Store a match after running its score through the goal detector. */
-  private commit(next: MatchCore, prev: MatchCore | undefined, now: number, hasScore = true) {
+  private commit(next: MatchCore, prev: MatchCore | undefined, now: number, feed: ScoreFeed, hasScore = true) {
     if (prev && STATE_RANK[next.state] > STATE_RANK[prev.state]) this.stateAt.set(next.id, now);
     const fresh = !this.detector.has(next.id);
     const d = this.det(next.id, next, now);
-    const result = fresh || !hasScore ? { goals: 0, revoked: false } : readScore(d.score, { home: next.home.score, away: next.away.score }, now, this.sim ? 0 : REVOKE_CONFIRM_MS);
+    const result = fresh || !hasScore ? { goals: 0, revoked: false } : readScore(d.score, { home: next.home.score, away: next.away.score }, now, feed, this.sim ? 0 : REVOKE_CONFIRM_MS);
     // The board shows the accepted score, not the raw reading.
     const core: MatchCore = {
       ...next,
@@ -183,7 +187,9 @@ export class Hub extends EventEmitter {
   setSummary(id: string, s: SummaryUpdate, now = Date.now()) {
     const core = this.cores.get(id);
     if (!core) return; // dropped off the board while the request was in flight
-    this.detectPlays(id, s.plays, now, s.scores);
+    // Before kick-off there is no score, whatever the header says.
+    const scores = (s.core?.state ?? core.state) === 'pre' ? undefined : s.scores;
+    this.detectPlays(id, s.plays, now, scores, s.core?.minute ?? s.minute);
     const u = s.core ?? { clock: s.clock, minute: s.minute };
     // The summary may start or finish a match, but a lagging one can't reopen it.
     const behind = u.state != null && STATE_RANK[u.state] < STATE_RANK[core.state];
@@ -194,12 +200,13 @@ export class Hub extends EventEmitter {
         ...core,
         ...status,
         ...(s.shootout ? { shootout: s.shootout } : {}),
-        home: { ...core.home, score: s.scores?.home ?? core.home.score },
-        away: { ...core.away, score: s.scores?.away ?? core.away.score },
+        home: { ...core.home, score: scores?.home ?? core.home.score },
+        away: { ...core.away, score: scores?.away ?? core.away.score },
       },
       core,
       now,
-      !!s.scores,
+      'summary',
+      !!scores,
     );
     this.details.set(id, {
       id,
@@ -319,6 +326,7 @@ export class Hub extends EventEmitter {
       // First sight of a match (new, or the server restarted): goals so far are history.
       d = {
         seen: new Set(),
+        unclaimed: new Map(),
         playsInit: false,
         score: newScoreState({ home: core.home.score, away: core.away.score }, now),
         summaryAt: now,
@@ -346,11 +354,15 @@ export class Hub extends EventEmitter {
     return this.triggers.filter((t) => t.matchId === matchId && t.kind === kind && now - t.at <= withinMs);
   }
 
-  private detectPlays(id: string, plays: RawPlay[], now: number, header?: { home: number; away: number }) {
+  private detectPlays(id: string, plays: RawPlay[], now: number, header?: { home: number; away: number }, headerMinute?: number) {
     const core = this.cores.get(id)!;
     const known = this.det(id, core, now);
     const gap = now - known.summaryAt > SUMMARY_GAP_MS;
     known.summaryAt = now;
+    // Our own minute is as old as the outage; the summary's is current.
+    const minuteNow = Math.max(core.minute, headerMinute ?? 0);
+    // The score rule after a long silence, applied here too: goals from that time are old news.
+    const oldGoals = afterGap(known.score, now);
     if (!known.playsInit) {
       // First summary of this match: everything so far is history, not a "moment".
       known.playsInit = true;
@@ -358,11 +370,25 @@ export class Hub extends EventEmitter {
       return;
     }
     if (now - known.playGoalAt > 60_000) known.playGoals = 0;
+    // How many goals still need a play: announced ones without a name, plus what the header adds.
+    // The newest plays belong to them; older leftovers must not lend their scorer to a new goal.
+    const goalPlays = plays.filter((p) => !known.seen.has(p.id) && triggerKind(p) === 'goal');
+    const unnamed = this.recent(id, 'goal', 5 * 60_000, now).filter((t) => t.fromScore && !t.playId && !t.voided).length;
+    const fresh = header ? Math.max(0, header.home + header.away - known.score.home - known.score.away - known.playGoals) : goalPlays.length;
+    const leftover = new Set(goalPlays.slice(0, Math.max(0, goalPlays.length - unnamed - fresh)).map((p) => p.id));
     for (const p of plays) {
       if (known.seen.has(p.id)) continue;
+      if (leftover.has(p.id)) {
+        const since = known.unclaimed.get(p.id) ?? now;
+        known.unclaimed.set(p.id, since);
+        if (now - since < UNCLAIMED_PLAY_MS) continue; // the score may still catch up with it
+        known.unclaimed.delete(p.id);
+        known.seen.add(p.id);
+        continue;
+      }
       const kind = triggerKind(p);
       const minute = clockToMinute(p.clock);
-      const backfill = gap && core.state !== 'pre' && core.clock !== 'HT' && minute != null && core.minute - minute > STALE_PLAY_MIN;
+      const backfill = (oldGoals && kind === 'goal') || (gap && core.state !== 'pre' && core.clock !== 'HT' && minute != null && minuteNow - minute > STALE_PLAY_MIN);
       if (!kind || backfill) {
         known.seen.add(p.id);
         continue;
@@ -587,7 +613,8 @@ export class Hub extends EventEmitter {
   }
   /** A goal is waiting for its scorer, or a lower score for confirmation. */
   needsDetail(id: string, now = Date.now()) {
-    return this.detector.get(id)?.score.lowSince != null || this.recent(id, 'goal', 3 * 60_000, now).some((t) => t.fromScore && !t.playId && !t.voided);
+    const d = this.detector.get(id);
+    return (!!d && unsettled(d.score)) || this.recent(id, 'goal', 3 * 60_000, now).some((t) => t.fromScore && !t.playId && !t.voided);
   }
   volumeOf(id: string) {
     return this.games.get(this.link.get(id) ?? '')?.volume24h ?? -1;

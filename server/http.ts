@@ -31,6 +31,7 @@ export class Feed {
   private failedKeys = new Set<string>(); // since the last success
   private wideFailures = 0;
   backoffUntil: number | null = null; // whole feed
+  private limitedUntil = 0;
   private feedError: string | null = null;
   private keys = new Map<string, KeyState>();
   private activeSince: number | null = Date.now();
@@ -43,6 +44,11 @@ export class Feed {
 
   get lastError(): string | null {
     return this.feedError ?? [...this.keys.values()].at(-1)?.error ?? null;
+  }
+
+  /** Were we told to slow down (429), and is that wait still running? */
+  rateLimited(now = Date.now()): boolean {
+    return now < this.limitedUntil;
   }
 
   /** Tell the feed how often it is being polled right now; null = nothing to poll, so it can't be stale. */
@@ -128,6 +134,7 @@ export class Feed {
       // 429 and 403 are about us, not about this URL: pause everything. Other 4xx/5xx only pause
       // this key, with growing delays, so a wrong league slug isn't requested forever.
       this.fail(msg, key, { wide: res.status === 429 || res.status === 403, retryMs: retryAfterMs(res.headers.get('retry-after')) });
+      if (res.status === 429) this.limitedUntil = this.backoffUntil ?? 0;
       throw new Error(`${this.name}: ${msg}`);
     }
     let data: T;

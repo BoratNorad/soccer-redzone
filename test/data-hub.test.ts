@@ -95,6 +95,69 @@ describe('score tracking', () => {
     expect(kinds('goal')).toBe(2);
     expect(fired.at(-1)!.label).toContain('p2');
   });
+  it('does not announce a goal from a long outage, whichever feed recovers first', () => {
+    for (const first of ['summary', 'board']) {
+      const { hub, kinds, score } = setup();
+      hub.setFixtures([core(0)], T);
+      hub.setSummary('1', summary(0, 0), T + S);
+      const plays = [goal('p1', "31'")];
+      const read = { summary: (t: number) => hub.setSummary('1', summary(0, 1, plays), T + t * S), board: (t: number) => hub.setFixtures([core(0, 1)], T + t * S) };
+      for (const t of [300, 312, 324, 390]) {
+        read[first as 'summary' | 'board'](t);
+        read[first === 'board' ? 'summary' : 'board'](t + 5);
+      }
+      expect(score()).toBe('0-1');
+      expect(kinds('goal')).toBe(0);
+    }
+  });
+  it('does not take rows from before an outage for a new reading', () => {
+    const { hub, kinds, score } = setup();
+    const row = core(0);
+    hub.setFixtures([row], T);
+    hub.setFixtures([row], T + 290 * S, new Set([row])); // another day's scores came back first
+    hub.setFixtures([core(1)], T + 300 * S);
+    expect(score()).toBe('1-0');
+    expect(kinds('goal')).toBe(0);
+  });
+  it('announces a goal seconds after a disallowed one, with the right scorer', () => {
+    const { hub, fired, kinds, score } = setup();
+    hub.setFixtures([core(0)], T);
+    hub.setSummary('1', summary(0, 0), T + S);
+    hub.setSummary('1', summary(1, 0, [goal('p1')]), T + 12 * S);
+    hub.setFixtures([core(1)], T + 15 * S);
+    hub.setSummary('1', summary(0, 0), T + 60 * S);
+    hub.setFixtures([core(0)], T + 62 * S); // both feeds took it back
+    expect(score()).toBe('0-0');
+    expect(kinds('var')).toBe(1);
+    hub.setFixtures([core(0, 1)], T + 75 * S);
+    hub.setSummary('1', summary(0, 1, [goal('p2', "31'")]), T + 80 * S);
+    expect(kinds('goal')).toBe(2);
+    expect(fired.at(-1)!.label).toContain('p2');
+    hub.setSummary('1', summary(0, 2, [goal('p2', "31'"), goal('p3', "34'")]), T + 260 * S);
+    expect(kinds('goal')).toBe(3);
+    expect(fired.at(-1)!.label).toContain('p3');
+  });
+  it('waits for a slow summary while the scoreboard hangs', () => {
+    const { hub, kinds, score } = setup();
+    hub.setFixtures([core(0)], T);
+    hub.setSummary('1', summary(0, 0), T + S);
+    hub.setFixtures([core(1)], T + 15 * S);
+    for (let t = 20; t < 135; t += 12) hub.setSummary('1', summary(0, 0), T + t * S);
+    expect(score()).toBe('1-0');
+    hub.setSummary('1', summary(1, 0, [goal('p1')]), T + 140 * S);
+    expect(kinds('goal')).toBe(1);
+    expect(kinds('var')).toBe(0);
+  });
+  it('ignores a score in the summary before kick-off', () => {
+    const { hub, fired, score } = setup();
+    const pre = { state: 'pre' as const, minute: 0, clock: '' };
+    hub.setFixtures([core(0, 0, pre)], T);
+    hub.setSummary('1', summary(2, 1, [], { core: pre }), T + S);
+    expect(score()).toBe('0-0');
+    hub.setFixtures([core(0, 0, { minute: 1, clock: "1'" })], T + 15 * S);
+    hub.setSummary('1', summary(1, 0, [goal('p1', "1'")], { core: { state: 'in', minute: 1, clock: "1'" } }), T + 27 * S);
+    expect(fired.map((t) => t.kind)).toEqual(['goal']);
+  });
   it('ignores a goal play that ESPN re-issues under a new id', () => {
     const { hub, kinds } = setup();
     hub.setFixtures([core(0)], T);
