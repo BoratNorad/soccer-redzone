@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_MOMENT_CONFIG, TRIGGER_WEIGHTS, decay, isLateClose, maxSwing, momentScore, rankMultiplier, topTrigger } from '../shared/moments';
+import { DEFAULT_MOMENT_CONFIG, TRIGGER_WEIGHTS, decay, isLateClose, isBigMoment, maxSwing, momentCopy, momentScore, rankMultiplier, topTrigger } from '../shared/moments';
 import type { Trigger, TriggerKind } from '../shared/types';
 
 const NOW = 1_000_000_000;
@@ -106,5 +106,26 @@ describe('maxSwing', () => {
     const s = maxSwing(pts([[90, 0.4, 0.3], [0, 0.38, 0.45]]), 120_000, NOW);
     expect(s.outcome).toBe('away');
     expect(s.points).toBeCloseTo(15);
+  });
+});
+
+describe('banner copy', () => {
+  it.each<[TriggerKind, string, string, string]>([
+    ['goal', "GOAL — Saka 63'", 'GOAL', "Saka 63'"],
+    ['goal', "GOAL — Høgh 89' (pen)", 'GOAL', "Høgh 89' (pen)"],
+    ['goal', 'GOAL — ARS 1-0 CHE', 'GOAL', ''], // scorer not known yet; the banner shows the score anyway
+    ['goal', "OWN GOAL — van Dijk 12'", 'OWN GOAL', "van Dijk 12'"],
+    ['penalty', "Penalty awarded — Celtic 45'+3'", 'PENALTY', "Celtic 45'+3'"],
+    ['penalty', "Penalty awarded 45'+3'", 'PENALTY', "45'+3'"],
+    ['var', "VAR review 64'", 'VAR CHECK', "64'"],
+    ['var', "VAR — goal ruled out 64'", 'NO GOAL', "Ruled out by VAR 64'"],
+    ['red_card', "Red card — Daal 51'", 'RED CARD', "Daal 51'"],
+    ['swing', 'Market swing — Celtic 33%→64%', 'ODDS SWING', 'Celtic 33%→64%'],
+  ])('%s: %s', (kind, label, word, detail) => {
+    expect(momentCopy(kind, label)).toEqual({ word, detail });
+  });
+
+  it('only goals, penalties, VAR and red cards are announced', () => {
+    expect((Object.keys(TRIGGER_WEIGHTS) as TriggerKind[]).filter(isBigMoment)).toEqual(['goal', 'penalty', 'var', 'red_card']);
   });
 });
