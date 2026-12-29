@@ -64,12 +64,30 @@ describe('start-up and baseline', () => {
 describe('minimum dwell', () => {
   it('does not leave a match within 45s for a non-goal moment', () => {
     let s = step(initialState(), all, [], T0); // on A
-    const triggers = [trig('b', 'penalty', T0 + 10 * S)];
+    const triggers = [trig('b', 'red_card', T0 + 10 * S)];
     s = run(s, all, triggers, T0 + S, T0 + 44 * S);
     expect(s.current).toBe('a');
     s = run(s, all, triggers, T0 + 45 * S, T0 + 46 * S);
     expect(s.current).toBe('b');
-    expect(s.lastReason).toBe('penalty b');
+    expect(s.lastReason).toBe('red_card b');
+  });
+
+  it('a penalty elsewhere overrides the dwell, and we stay until the kick is settled', () => {
+    let s = step(initialState(), all, [], T0);
+    const triggers = [trig('c', 'penalty', T0 + 5 * S), trig('b', 'red_card', T0 + 60 * S)];
+    s = run(s, all, triggers, T0 + S, T0 + 5 * S);
+    expect(s.current).toBe('c');
+    s = run(s, all, triggers, T0 + 6 * S, T0 + 120 * S); // recorded kicks came 79-113s after the award
+    expect(s.current).toBe('c');
+    s = run(s, all, triggers, T0 + 121 * S, T0 + 260 * S); // never taken, as far as we know
+    expect(s.current).not.toBe('c');
+  });
+
+  it('a goal elsewhere still interrupts the wait for a penalty', () => {
+    let s = step(initialState(), all, [], T0);
+    const triggers = [trig('c', 'penalty', T0 + 5 * S), trig('b', 'goal', T0 + 30 * S)];
+    s = run(s, all, triggers, T0 + S, T0 + 30 * S);
+    expect(s.current).toBe('b');
   });
 
   it('a goal elsewhere overrides the dwell immediately', () => {
@@ -222,14 +240,14 @@ function busyHour(matches: RZMatch[], seed: number): Trigger[] {
 
 function simulate(matches: RZMatch[], triggers: Trigger[], seconds = 3600) {
   let s = initialState();
-  const cuts: { from: string; to: string; stayed: number; kind: string; at: number }[] = [];
+  const cuts: { from: string; to: string; stayed: number; kind: string; trigger?: TriggerKind; at: number }[] = [];
   let quadSec = 0;
   let quadChanges = 0;
   for (let i = 0; i <= seconds; i++) {
     const now = T0 + i * S;
     // Like the real feed: a trigger is only known once it has been detected.
     const next = step(s, matches, triggers.filter((t) => t.at <= now), now);
-    if (s.current && next.current && next.current !== s.current) cuts.push({ from: s.current, to: next.current, stayed: now - s.since, kind: next.history[0].kind, at: now });
+    if (s.current && next.current && next.current !== s.current) cuts.push({ from: s.current, to: next.current, stayed: now - s.since, kind: next.history[0].kind, trigger: next.history[0].triggerKind, at: now });
     if (next.quad.length) quadSec++;
     if (!!next.quad.length !== !!s.quad.length) quadChanges++;
     if (next.quad.length) {
@@ -247,9 +265,9 @@ describe('busy slate (27 live matches, no streams)', () => {
     const triggers = busyHour(matches, seed);
     const { cuts, quadShare, quadChanges } = simulate(matches, triggers);
 
-    // Only a goal may cut a visit short of the 45s dwell, and then never under 12s after another goal.
+    // Only a goal or a penalty may cut a visit short of the 45s dwell, and then never under 12s after a goal.
     for (const [i, c] of cuts.entries()) {
-      if (c.kind !== 'goal') expect(c.stayed).toBeGreaterThanOrEqual(45 * S);
+      if (c.kind !== 'goal' && c.trigger !== 'penalty') expect(c.stayed).toBeGreaterThanOrEqual(45 * S);
       else if (cuts[i - 1]?.kind === 'goal') expect(c.stayed).toBeGreaterThanOrEqual(12 * S);
     }
     // A -> B -> A only when A did something new, or was cut off before it had a proper look.
@@ -332,7 +350,7 @@ describe('quad picks on a busy slate', () => {
 
   it('keeps tiles in their slots; promoting one swaps it with the main match', () => {
     const matches = slate();
-    const triggers = [trig('m20', 'goal', T0 + S), trig('m21', 'penalty', T0 + S)];
+    const triggers = [trig('m20', 'goal', T0 + S), trig('m21', 'red_card', T0 + S)];
     let s = run(step(initialState(), matches, [], T0), matches, triggers, T0 + S, T0 + 5 * S);
     const before = s.quad;
     s = run(s, matches, triggers, T0 + 6 * S, T0 + 30 * S);

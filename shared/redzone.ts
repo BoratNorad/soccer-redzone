@@ -33,6 +33,7 @@ export interface RZOptions {
   skipCooldownMs: number; // a skipped match is ignored this long (goals still override)
   quadEnabled: boolean;
   quadFreshMs: number; // the quad also needs a big moment this recent (else a busy slate never leaves it)
+  penaltyHoldMs: number; // stay for the kick: it comes 80-115s after the award
   goalHoldMs: number; // after cutting to a goal, wait this long before cutting to the next goal
   rotateMs: number; // quiet spell: time on one match before moving on (data view)
   streamRotateMs: number; // same, when the match has a video stream
@@ -48,6 +49,7 @@ export const DEFAULT_RZ_OPTIONS: RZOptions = {
   skipCooldownMs: 120_000,
   quadEnabled: true,
   quadFreshMs: 60_000,
+  penaltyHoldMs: 150_000,
   goalHoldMs: 12_000,
   rotateMs: 75_000,
   streamRotateMs: 180_000,
@@ -241,12 +243,12 @@ export function step(prev: RZState, matches: RZMatch[], triggers: Trigger[], now
     state.pinned = null;
   }
 
-  // 2) A fresh, visible goal elsewhere overrides dwell time (and skip cooldowns). Goals that land
+  // 2) A fresh, visible goal or penalty award elsewhere overrides dwell time (and skip cooldowns). Goals that land
   // together are shown one after the other, each for at least goalHoldMs.
   const arrivedBy = state.history[0]?.kind;
   const userChose = arrivedBy === 'manual' || arrivedBy === 'skip';
   const freshGoals = triggers
-    .filter((t) => t.kind === 'goal' && !state.handledGoals[t.id] && byId.get(t.matchId)?.live)
+    .filter((t) => (t.kind === 'goal' || t.kind === 'penalty') && !state.handledGoals[t.id] && byId.get(t.matchId)?.live)
     .filter((t) => {
       const age = now - visibleAt(t);
       return age >= 0 && age <= opts.goalFreshMs;
@@ -259,11 +261,17 @@ export function step(prev: RZState, matches: RZMatch[], triggers: Trigger[], now
     if (seen) handle(t);
     return !seen;
   });
+  // A penalty was given on the current match and nothing has settled it yet: stay for the kick.
+  const award = (byMatch.get(state.current ?? '') ?? [])
+    .filter((t) => isBigMoment(t.kind) && visibleAt(t) <= now)
+    .sort((a, b) => visibleAt(b) - visibleAt(a))[0];
+  const kickPending = currentLive && award?.kind === 'penalty' && now - visibleAt(award) < opts.penaltyHoldMs;
   const showingGoal = arrivedBy === 'goal' && currentLive && now - state.since < opts.goalHoldMs;
-  if (waiting.length && !showingGoal) {
-    const g = waiting[0];
+  const next = waiting.find((t) => t.kind === 'goal' || !kickPending); // a second penalty waits its turn
+  if (next && !showingGoal) {
+    const g = next;
     for (const t of waiting) if (t.matchId === g.matchId) handle(t);
-    state = record(state, g.matchId, now, g.label, 'goal', g);
+    state = record(state, g.matchId, now, g.label, g.kind === 'goal' ? 'goal' : 'auto', g);
     return finish();
   }
 
@@ -283,6 +291,8 @@ export function step(prev: RZState, matches: RZMatch[], triggers: Trigger[], now
     }
     return finish();
   }
+
+  if (kickPending) return finish(); // only a goal elsewhere (step 2) can leave before the kick
 
   // 4) Regular switching once the minimum dwell has passed.
   const cur = scoreOf(state.current);
