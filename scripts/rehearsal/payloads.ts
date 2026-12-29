@@ -35,11 +35,11 @@ function status(m: Match, t: number): Json {
     case 'pre':
       return { ...espnFx.event.competitions[0].status, period: 0 };
     case '1h':
-      return st('25', 'STATUS_FIRST_HALF', 'in', 'First Half', `${c.minute}'`, `${c.minute}'`, 1);
+      return st('25', 'STATUS_FIRST_HALF', 'in', 'First Half', c.display, c.display, 1);
     case 'ht':
-      return st('23', 'STATUS_HALFTIME', 'in', 'Halftime', 'HT', "45'+2'", 2);
+      return st('23', 'STATUS_HALFTIME', 'in', 'Halftime', 'HT', c.display, 1);
     case '2h':
-      return st('26', 'STATUS_SECOND_HALF', 'in', 'Second Half', `${c.minute}'`, `${c.minute}'`, 2);
+      return st('26', 'STATUS_SECOND_HALF', 'in', 'Second Half', c.display, c.display, 2);
     default:
       return espnFx.finalStatus;
   }
@@ -67,8 +67,8 @@ function scoreboardEvent(m: Match, t: number): Json {
 }
 
 /**
- * Which ESPN day a request without `dates` gets. ESPN's rollover rule isn't documented; this mock
- * keeps the day of any match in play, then today's, then the next day with fixtures.
+ * Which ESPN day a request without `dates` gets. ESPN answers with the nearest matchday; how it rolls
+ * over isn't documented. This mock keeps the day of any match in play, then today's, then the next day with fixtures.
  */
 function defaultDay(ms: Match[], w: World): string {
   const live = ms.filter((m) => !['pre', 'ft'].includes(m.clock(w.t).phase)).map((m) => espnDay(m.kickoffMs)).sort();
@@ -91,7 +91,8 @@ export function scoreboard(w: World, league: string, q: URLSearchParams): { stat
     if (!m) return bad;
     from = m[1];
     to = m[2] ?? m[1];
-    // Real ESPN answered every range with this 400 on 2026-12-29; the caller reports it separately.
+    // Real ESPN answered every range with this 400 on 2026-12-29. Accepted by default, because the
+    // rehearsal has its own check that reports an app relying on ranges.
     if (m[2] && process.env.MOCK_DATE_RANGE === '400') return bad;
   }
   const limit = Number(q.get('limit')) || 100;
@@ -120,8 +121,9 @@ export function summary(w: World, eventId: string): { status: number; body: stri
   const running = { home: 0, away: 0 };
   for (const p of plays) {
     const c = m.clock(p.t);
-    const display = p.clock ?? `${c.minute}'`;
+    const display = p.clock ?? (c.phase === 'ht' ? "45'+2'" : c.display);
     const team = p.side ? m[p.side] : undefined;
+    const period = c.phase === '2h' || c.phase === 'ft' ? 2 : 1;
     let { type, text } = p;
     if (p.goal) ({ type, text } = goalPlay(m, p, t, running));
     // Fields as in a real play; ESPN caps clock.value at the end of the half.
@@ -130,8 +132,8 @@ export function summary(w: World, eventId: string): { status: number; body: stri
       type: playType(type),
       text,
       shortText: `${p.who ?? ''} ${playType(type).text}`.trim(),
-      period: { number: c.phase === '2h' || c.phase === 'ft' ? 2 : 1 },
-      clock: { value: Math.round(c.sec), displayValue: display },
+      period: { number: period },
+      clock: { value: Math.min(period === 2 ? 5400 : 2700, Math.round(c.sec)), displayValue: display },
       ...(team ? { team: { displayName: team.displayName } } : {}),
       ...(p.who ? { participants: [{ athlete: { displayName: p.who } }] } : {}),
       source: tpl.goalKeyEvent.source,
@@ -188,18 +190,17 @@ function goalPlay(m: Match, p: Play, t: number, running: { home: number; away: n
 
 // ---------------- Polymarket ----------------
 
-/** ESPN league -> [Polymarket sport code, series id]. eng.3 has none in reality; "el1" is made up here. */
+/** ESPN league -> [Polymarket sport code, series id]. */
+const seriesId = (code: string): string => polyFx.sports.find((x: Json) => x.sport === code).series;
 export const SERIES: Record<string, [string, string]> = {
   'eng.1': ['epl', '10188'],
   'eng.2': ['elc', '10355'],
-  'eng.3': ['el1', '99003'],
+  'eng.3': ['el1', seriesId('el1')],
+  'eng.4': ['el2', seriesId('el2')],
   'por.1': ['por', '10330'],
 };
 
-export function sports(): Json[] {
-  const real = polyFx.sports;
-  return [...real, { ...real[0], id: 9003, sport: 'el1', name: 'League One (mock)', series: SERIES['eng.3'][1] }];
-}
+export const sports = (): Json[] => polyFx.sports;
 
 const polyName = (t: Json) => (/\bFC\b/.test(t.displayName) ? t.displayName : `${t.displayName} FC`);
 export const tokensOf = (m: Match) => ({ home: `10658374616158386190625713365323499${m.id}1`, draw: `10658374616158386190625713365323499${m.id}2`, away: `10658374616158386190625713365323499${m.id}3` });

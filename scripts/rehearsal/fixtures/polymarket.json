@@ -129,6 +129,30 @@
    "primaryTagId": 1234,
    "series": "10204",
    "createdAt": "2025-11-05T19:27:45.399303Z"
+  },
+  {
+   "id": 268,
+   "sport": "el1",
+   "name": "League One",
+   "image": "https://polymarket-upload.s3.us-east-2.amazonaws.com/league-icons/el1-c9906fad.png",
+   "resolution": "https://www.efl.com/",
+   "ordering": "home",
+   "tags": "1,100639,100350,104319",
+   "primaryTagId": 104319,
+   "series": "11435",
+   "createdAt": "2026-06-04T16:20:49.640496Z"
+  },
+  {
+   "id": 269,
+   "sport": "el2",
+   "name": "League Two",
+   "image": "https://polymarket-upload.s3.us-east-2.amazonaws.com/league-icons/el2-c9906fad.png",
+   "resolution": "https://www.efl.com/",
+   "ordering": "home",
+   "tags": "1,100639,100350,104320",
+   "primaryTagId": 104320,
+   "series": "11436",
+   "createdAt": "2026-06-04T16:20:49.640496Z"
   }
  ],
  "baseEvent": {

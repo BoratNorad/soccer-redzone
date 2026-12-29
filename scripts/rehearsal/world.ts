@@ -1,5 +1,6 @@
 // A scripted match day. Each match has two views, the ESPN scoreboard and the ESPN summary, which
-// can learn about the same event at different times. All times are seconds since World.start().
+// can learn about the same event at different times. All times are seconds since World.start() on
+// the app's clock, which runs RATE times faster than real time (see clock-shim.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +13,9 @@ export const espnFx: Json = JSON.parse(fs.readFileSync(path.join(here, 'fixtures
 export const polyFx: Json = JSON.parse(fs.readFileSync(path.join(here, 'fixtures/polymarket.json'), 'utf8'));
 const recordedNight: Json = JSON.parse(fs.readFileSync(path.join(here, '../../fixtures/sim/europa-league-night.json'), 'utf8'));
 
+/** How much faster than real time the rehearsal runs. */
+export const RATE = Number(process.argv.find((a) => a.startsWith('--rate='))?.slice(7)) || 10;
+
 export type View = 'sb' | 'sum';
 export type Side = 'home' | 'away';
 export interface Team {
@@ -22,12 +26,15 @@ export interface Team {
   [k: string]: unknown;
 }
 
-/** Kick-off, half-time, second-half start and full-time, in seconds since the world started. */
+/**
+ * The match clock: stretches of play that start at a given minute and then run at normal speed.
+ * A half can have several stretches; the jumps between them stand in for the minutes left out.
+ */
 export interface Phases {
-  ko: number;
-  ht: number;
-  sh: number;
-  ft: number;
+  first: [from: number, minute: number][]; // first[0][0] is kick-off
+  ht?: number; // default: never
+  second?: [from: number, minute: number][];
+  ft?: number; // default: never
 }
 
 export interface Goal {
@@ -62,7 +69,6 @@ export interface Price {
 export interface MatchOptions {
   phases: Phases;
   kickoffMs?: number; // app-clock kickoff time; default: now, to the minute
-  startMinute?: number; // match minute at phases.ko (default 0)
   volume?: number;
   price?: Price;
 }
@@ -80,7 +86,6 @@ export class Match {
   wobble = 0;
   readonly phases: Phases;
   readonly kickoffMs: number;
-  private readonly startMinute: number;
   private nextId = 1;
 
   constructor(
@@ -93,7 +98,6 @@ export class Match {
     o: MatchOptions,
   ) {
     this.phases = o.phases;
-    this.startMinute = o.startMinute ?? 0;
     this.kickoffMs = Math.floor((o.kickoffMs ?? world.appNow()) / 60_000) * 60_000;
     this.prices = [{ t: -1e9, p: o.price ?? { home: 0.45, draw: 0.28, away: 0.27 } }];
     this.volumes = [{ t: -1e9, v: o.volume ?? 10_000 }];
@@ -179,26 +183,19 @@ export class Match {
   }
 
   /** Match clock at world time t. */
-  clock(t: number): { phase: 'pre' | '1h' | 'ht' | '2h' | 'ft'; minute: number; sec: number } {
-    const { ko, ht, sh, ft } = this.phases;
-    if (t < ko) return { phase: 'pre', minute: 0, sec: 0 };
-    if (t < ht) {
-      const sec = this.startMinute * 60 + ((t - ko) / (ht - ko)) * (45 - this.startMinute) * 60;
-      return { phase: '1h', minute: Math.min(45, Math.floor(sec / 60) + 1), sec };
-    }
-    if (t < sh) return { phase: 'ht', minute: 45, sec: 2700 };
-    if (t < ft) {
-      const sec = 2700 + ((t - sh) / (ft - sh)) * 2700;
-      return { phase: '2h', minute: Math.min(90, Math.floor(sec / 60) + 1), sec };
-    }
-    return { phase: 'ft', minute: 90, sec: 5400 };
-  }
-
-  /** World time at which the match clock shows `minute` (inverse of clock()). */
-  timeOf(minute: number, half: 1 | 2): number {
-    const { ko, ht, sh, ft } = this.phases;
-    if (half === 1) return ko + (Math.max(0, minute - this.startMinute) / (45 - this.startMinute)) * (ht - ko);
-    return sh + (Math.max(0, minute - 45) / 45) * (ft - sh);
+  clock(t: number): { phase: 'pre' | '1h' | 'ht' | '2h' | 'ft'; minute: number; sec: number; display: string } {
+    const { first, ht = Infinity, second = [], ft = Infinity } = this.phases;
+    const run = (half: '1h' | '2h', stretches: [number, number][], end: number) => {
+      const [from, minute] = stretches.filter(([f]) => f <= t).at(-1)!;
+      const sec = minute * 60 + (t - from);
+      const m = Math.floor(sec / 60) + 1;
+      return { phase: half, minute: m, sec, display: m > end ? `${end}'+${m - end}'` : `${m}'` };
+    };
+    if (t >= ft) return { phase: 'ft', minute: 90, sec: 5400, display: "90'+4'" };
+    if (second.length && t >= second[0][0]) return run('2h', second, 90);
+    if (t >= ht) return { phase: 'ht', minute: 45, sec: 2700, display: "45'+2'" };
+    if (t >= first[0][0]) return run('1h', first, 45);
+    return { phase: 'pre', minute: 0, sec: 0, display: "0'" };
   }
 
   private playId() {
@@ -209,19 +206,29 @@ export class Match {
   private addRecordedPlays() {
     const src = recordedNight.matches[recordedIdx++ % recordedNight.matches.length];
     const routine = new Set(['foul', 'offside', 'corner-awarded', 'shot-off-target', 'shot-blocked', 'shot-on-target', 'substitution', 'yellow-card']);
-    let half: 1 | 2 = 1;
-    for (const p of src.plays) {
-      if (p.type === 'start-2nd-half') half = 2;
-      if (!routine.has(p.type) || /penalty|VAR\b|second yellow/i.test(p.text)) continue;
-      const m = Number(p.clock.match(/\d+/)?.[0] ?? 0);
-      if (half === 1 && m < this.startMinute) continue;
-      this.play({ t: Math.min(this.timeOf(m, half), (half === 1 ? this.phases.ht : this.phases.ft) - 0.05), type: p.type, text: p.text, who: p.scorer, key: !!p.key, clock: p.clock });
+    const { first, ht, second = [], ft } = this.phases;
+    const halves: [1 | 2, [number, number][], number | undefined][] = [[1, first, ht], [2, second, ft]];
+    for (const [half, stretches, end] of halves) {
+      let playHalf: 1 | 2 = 1;
+      const plays = src.plays.filter((p: Json) => {
+        if (p.type === 'start-2nd-half') playHalf = 2;
+        return playHalf === half && routine.has(p.type) && !/penalty|VAR\b|second yellow/i.test(p.text);
+      });
+      stretches.forEach(([from, minute], i) => {
+        const until = stretches[i + 1]?.[0] ?? end ?? from + 900;
+        // Everything up to the jump appears at once; the rest as the clock reaches it.
+        const prevMax = i ? stretches[i - 1][1] + (from - stretches[i - 1][0]) / 60 : 0;
+        for (const p of plays) {
+          const m = Number(p.clock.match(/\d+/)?.[0] ?? 0);
+          const t = m <= minute ? from : from + (m - minute) * 60;
+          if (m > prevMax && t < until) this.play({ t, type: p.type, text: p.text, who: p.scorer, key: !!p.key, clock: p.clock });
+        }
+      });
     }
-    const { ko, ht, sh, ft } = this.phases;
-    this.play({ t: ko, type: 'kickoff', text: '', key: true, clock: '' });
-    this.play({ t: ht, type: 'halftime', text: 'First Half ends.', key: true, clock: "45'+2'" });
-    this.play({ t: sh, type: 'start-2nd-half', text: 'Second Half begins.', key: true, clock: "45'" });
-    this.play({ t: ft, type: 'end-regular-time', text: 'Second Half ends.', key: true, clock: "90'+4'" });
+    this.play({ t: first[0][0], type: 'kickoff', text: '', key: true, clock: '' });
+    if (ht != null) this.play({ t: ht, type: 'halftime', text: 'First Half ends.', key: true, clock: "45'+2'" });
+    if (second.length) this.play({ t: second[0][0], type: 'start-2nd-half', text: 'Second Half begins.', key: true, clock: "45'" });
+    if (ft != null) this.play({ t: ft, type: 'end-regular-time', text: 'Second Half ends.', key: true, clock: "90'+4'" });
   }
 }
 
@@ -264,24 +271,30 @@ export class World {
   /** Realistic payload sizes (about 450 KB per summary, 770 KB per Polymarket game). */
   heavy = false;
   private startedAt: number | null = null;
+  private readonly realEpoch = Date.now();
 
   constructor(
     readonly name: string,
-    /** How far the app's clock runs ahead of real time (see clock-shim.mjs). */
-    public clockOffsetMs = 0,
+    /** What the app's clock says now. */
+    private readonly appEpoch = Date.now(),
   ) {}
+
+  /** For clock-shim.mjs. */
+  get clockEnv() {
+    return `${this.realEpoch},${this.appEpoch},${RATE}`;
+  }
 
   start() {
     this.startedAt = performance.now();
   }
   get t(): number {
-    return this.startedAt == null ? 0 : (performance.now() - this.startedAt) / 1000;
+    return this.startedAt == null ? 0 : ((performance.now() - this.startedAt) / 1000) * RATE;
   }
   appNow() {
-    return Date.now() + this.clockOffsetMs;
+    return this.appEpoch + (Date.now() - this.realEpoch) * RATE;
   }
   async until(t: number) {
-    const ms = (t - this.t) * 1000;
+    const ms = ((t - this.t) * 1000) / RATE;
     if (ms > 0) await new Promise((r) => setTimeout(r, ms));
   }
 

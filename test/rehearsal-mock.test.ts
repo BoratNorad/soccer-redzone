@@ -7,7 +7,7 @@ import { SseParser } from '../scripts/rehearsal/app';
 import { events, midpoints, scoreboard, sports, summary, tokensOf } from '../scripts/rehearsal/payloads';
 import { Phases, World, espnDay } from '../scripts/rehearsal/world';
 
-const PHASES: Phases = { ko: -50, ht: 1000, sh: 1010, ft: 2000 }; // already under way at t=0
+const PHASES: Phases = { first: [[-50, 0]] }; // already under way at t=0
 
 const q = (s = '') => new URLSearchParams(s);
 const boardIds = (w: World, league: string, query = '') => (JSON.parse(scoreboard(w, league, q(query)).body).events as { id: string }[]).map((e) => e.id);
@@ -37,9 +37,9 @@ describe('mock ESPN', () => {
   });
 
   it('answers every scoreboard query form by US Eastern day', () => {
-    const w = new World('t', Date.parse('2027-01-15T20:00Z') - Date.now());
+    const w = new World('t', Date.parse('2027-01-15T20:00Z'));
     const day1 = w.addMatch('eng.1', { phases: PHASES, kickoffMs: Date.parse('2027-01-16T01:00Z') }); // still the 15th in New York
-    const day2 = w.addMatch('eng.2', { phases: { ...PHASES, ko: 500 }, kickoffMs: Date.parse('2027-01-16T19:00Z') });
+    const day2 = w.addMatch('eng.2', { phases: { first: [[500, 0]] }, kickoffMs: Date.parse('2027-01-16T19:00Z') });
     expect(espnDay(day1.kickoffMs)).toBe('20270115');
     expect(boardIds(w, 'eng.1')).toEqual([day1.id]);
     expect(boardIds(w, 'eng.2')).toEqual([day2.id]); // no fixtures today: the next match day

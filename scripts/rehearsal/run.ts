@@ -1,9 +1,11 @@
 // Match-day rehearsal: runs the built app against a mock ESPN + Polymarket.
 //
-//   npx tsx scripts/rehearsal/run.ts [--no-build] [--only=var,restart]
+//   npx tsx scripts/rehearsal/run.ts [--no-build] [--only=var,restart] [--rate=10]
 //
 // Uses ports 3204 (app, 27-match scenario), 3205 (mock) and whichever of 3206-3215 are free (one
 // app per other group; groups wait for a port when there are too few).
+// The app runs at its production poll intervals on a clock --rate times faster than real time; times
+// in the output are on that clock. --rate=1 is a real-time run (about 10 minutes).
 // Exits 1 if any check fails. Set REHEARSAL_KEEP_LOGS=1 to keep every app log.
 import { execFileSync } from 'node:child_process';
 import net from 'node:net';
@@ -11,6 +13,7 @@ import path from 'node:path';
 import { repoRoot } from './app';
 import { MockServer } from './mock';
 import { GROUPS, Row } from './scenarios';
+import { RATE } from './world';
 
 const args = process.argv.slice(2);
 const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
@@ -50,7 +53,7 @@ const mock = new MockServer(3205);
 await mock.listen();
 const started = Date.now();
 const groups = GROUPS.filter((g) => !only || only.includes(g.name));
-console.log(`running ${groups.length} scenario groups...`);
+console.log(`running ${groups.length} scenario groups at ${RATE}x...`);
 
 const results = await Promise.all(
   groups.map(async (g) => {

@@ -1,27 +1,28 @@
-// Preloaded (node --import) into the app under test by scenarios that need a different wall
-// clock: crossing midnight, or skipping quiet minutes between two events. Only Date is shifted;
-// timers keep real time, and the application build itself is untouched.
-//   REHEARSAL_CLOCK_OFFSET_MS   initial shift
-//   REHEARSAL_CLOCK_RATE        how fast the clock runs (default 1)
-//   IPC message {clockAddMs}    move the clock forward while running
-let offset = Number(process.env.REHEARSAL_CLOCK_OFFSET_MS) || 0;
+// Preloaded (node --import) into the app under test. Runs the app's whole notion of time faster:
+// Date, setTimeout, setInterval and AbortSignal.timeout are scaled by the same factor, so every
+// constant in the app (poll intervals, the 25s goal-revoke rule, backoff, timeouts) keeps its
+// proportion to every other. It can also start the clock at another date, e.g. just before midnight.
+// The application build itself is untouched.
+//   REHEARSAL_CLOCK = "<real epoch ms>,<app epoch ms>,<rate>"
+//     app time = app epoch + (real time - real epoch) * rate
+const [realEpoch, appEpoch, rate] = (process.env.REHEARSAL_CLOCK || '0,0,1').split(',').map(Number);
 const RealDate = Date;
-const rate = Number(process.env.REHEARSAL_CLOCK_RATE) || 1;
-const began = RealDate.now();
-const realNow = () => began + Math.round((RealDate.now() - began) * rate);
+const realNow = RealDate.now.bind(RealDate);
+const now = () => Math.round(appEpoch + (realNow() - realEpoch) * rate);
 
-class ShiftedDate extends RealDate {
+globalThis.Date = class Date extends RealDate {
   constructor(...args) {
-    if (args.length === 0) super(realNow() + offset);
+    if (args.length === 0) super(now());
     else super(...args);
   }
   static now() {
-    return realNow() + offset;
+    return now();
   }
-}
-globalThis.Date = ShiftedDate;
+};
 
-process.on('message', (m) => {
-  if (m && typeof m.clockAddMs === 'number') offset += m.clockAddMs;
-});
-process.channel?.unref(); // the IPC channel must not keep the app alive on SIGTERM
+for (const name of ['setTimeout', 'setInterval']) {
+  const real = globalThis[name];
+  globalThis[name] = (fn, ms, ...args) => real(fn, (Number(ms) || 0) / rate, ...args);
+}
+const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+AbortSignal.timeout = (ms) => realTimeout(Math.max(1, Math.round(ms / rate)));

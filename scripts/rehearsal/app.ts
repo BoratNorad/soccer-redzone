@@ -39,21 +39,18 @@ export class App {
   async start() {
     this.exited = null;
     const log = fs.openSync(this.logFile, 'a');
-    // A clean environment and an empty cwd: no .env, no proxy settings, no real hosts.
+    // A clean environment and an empty cwd: no .env, no proxy settings, no real hosts, and every poll
+    // interval at its production default.
     this.child = spawn(process.execPath, [...this.nodeArgs, '--import', pathToFileURL(path.join(here, 'clock-shim.mjs')).href, entry], {
       cwd: this.dir,
-      stdio: ['ignore', log, log, 'ipc'],
+      stdio: ['ignore', log, log],
       env: {
         PATH: process.env.PATH ?? '',
         NODE_ENV: 'production',
         PORT: String(this.port),
         DATA_DIR: path.join(this.dir, 'data'),
         ADMIN_PASSWORD: 'rehearsal',
-        POLL_SCOREBOARD_MS: '1000',
-        POLL_SUMMARY_MS: '1300', // not in step with the scoreboard, as in production
-        POLL_PRICES_MS: '1000',
-        POLL_POLYMARKET_MS: '1000',
-        REHEARSAL_CLOCK_OFFSET_MS: String(this.world.clockOffsetMs),
+        REHEARSAL_CLOCK: this.world.clockEnv,
         ...this.mock.env(this.world),
         ...this.env,
       },
@@ -82,12 +79,6 @@ export class App {
     const t = setTimeout(() => c.kill('SIGKILL'), 6000);
     await done;
     clearTimeout(t);
-  }
-
-  /** Move the app's wall clock (and the world's idea of it) forward. */
-  skipClock(ms: number) {
-    this.world.clockOffsetMs += ms;
-    this.child?.send({ clockAddMs: ms });
   }
 
   async get<T>(url: string): Promise<T> {
