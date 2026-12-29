@@ -155,6 +155,7 @@ button.rzp-row:hover { background: var(--surface-2); }
 .rzp-row .rzp-tag { font-size: 9px; padding: 1px 4px; }
 .rzp-row .meter { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent-2); transition: width 0.6s; }
 .rzp-row.next, .rzp-row.next .clk { color: var(--text-secondary); font-weight: 500; }
+.rzp-row.next { grid-template-columns: 62px minmax(0, 1fr) auto minmax(0, 1fr); } /* "12:45 PM" is wider than a match clock */
 .rzp-hist { width: 100%; display: grid; grid-template-columns: 62px 1fr; gap: 6px; padding: 7px 8px; background: none; border: 0; border-bottom: 1px solid #1b2333; text-align: left; font-size: 12.5px; }
 .rzp-hist:not(:disabled):hover { background: var(--surface-2); }
 .rzp-hist:disabled { cursor: default; color: var(--text-secondary); }
