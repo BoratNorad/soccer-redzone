@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { DEFAULT_MOMENT_CONFIG } from '../../../shared/moments';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_MOMENT_CONFIG, isBigMoment, momentCopy } from '../../../shared/moments';
 import { DEFAULT_RZ_OPTIONS, RZMatch, RZOptions, RZState, initialState, jump, pin, skip, step } from '../../../shared/redzone';
-import type { BoardMatch, Trigger } from '../../../shared/types';
+import type { BoardMatch } from '../../../shared/types';
 import { Crest } from '../components/common';
-import { KIND_ICON } from '../components/Panels';
+import { WatchButton } from '../components/WatchButton';
+import { RzMatchView, RzTile, useMatchDetail } from '../components/RzMatchView';
+import { MomentBanner, bannerFor, recentBig, useAlertSound } from '../components/RzMoment';
+import { RzSide } from '../components/RzSide';
 import { StreamEmbed } from '../components/StreamEmbed';
-import { useFeedCtx, withSim } from '../lib/feed';
-import { shortScore, statusText } from '../lib/format';
+import { useFeedCtx } from '../lib/feed';
+import { kickoffTime, shortScore, statusText } from '../lib/format';
+import '../redzone.css';
 
 function toRz(m: BoardMatch): RZMatch {
   return {
@@ -19,19 +22,57 @@ function toRz(m: BoardMatch): RZMatch {
     awayScore: m.away.score,
     delaySec: m.delaySec,
     hasStream: m.streams.length > 0,
+    paused: m.clock === 'HT' || /half.?time|delay|suspend/i.test(m.statusDetail),
     name: shortScore(m),
   };
 }
 
-const TAG: Record<string, string> = { goal: 'GOAL', baseline: 'REDZONE', auto: 'REDZONE', manual: 'SWITCH', pin: 'PINNED', skip: 'SKIP', ended: 'FULL TIME' };
+/** Keep the screen on: with no video playing, phones and laptops would dim after a minute. */
+function useWakeLock() {
+  useEffect(() => {
+    let lock: WakeLockSentinel | null = null;
+    let gone = false;
+    const get = async () => {
+      if (document.hidden || !navigator.wakeLock) return;
+      try {
+        const l = await navigator.wakeLock.request('screen');
+        if (gone) void l.release();
+        else lock = l;
+      } catch {
+        // Low battery or not allowed.
+      }
+    };
+    void get();
+    document.addEventListener('visibilitychange', get);
+    return () => {
+      gone = true;
+      document.removeEventListener('visibilitychange', get);
+      void lock?.release();
+    };
+  }, []);
+}
 
 export function RedZone() {
   const feed = useFeedCtx();
   const [rz, setRz] = useState<RZState>(initialState);
-  const [started, setStarted] = useState(false);
+  const [started, setStarted] = useState(false); // the viewer clicked, so streams may play sound
   const [muted, setMuted] = useState(false);
   const [quadOn, setQuadOn] = useState(true);
   const [now, setNow] = useState(() => feed.serverNow());
+  const root = useRef<HTMLDivElement>(null);
+  useWakeLock();
+
+  // Fill whatever the page header leaves, however tall it is.
+  useLayoutEffect(() => {
+    const el = root.current!;
+    const measure = () => el.style.setProperty('--rzp-top', `${Math.round(el.getBoundingClientRect().top + window.scrollY)}px`);
+    measure();
+    const ro = new ResizeObserver(measure);
+    // The header, connection banner and whip-around bar sit before <main> and come and go in height.
+    ro.observe(document.body);
+    for (let s = el.closest('main')?.previousElementSibling; s; s = s.previousElementSibling) ro.observe(s);
+    return () => ro.disconnect();
+  }, []);
 
   const opts: RZOptions = useMemo(() => {
     const s = feed.settings;
@@ -47,8 +88,9 @@ export function RedZone() {
     };
   }, [feed.settings, quadOn]);
 
-  const matches = useMemo(() => (feed.board?.matches ?? []).map(toRz), [feed.board]);
-  const byId = useMemo(() => new Map((feed.board?.matches ?? []).map((m) => [m.id, m])), [feed.board]);
+  const all = useMemo(() => feed.board?.matches ?? [], [feed.board]);
+  const matches = useMemo(() => all.map(toRz), [all]);
+  const byId = useMemo(() => new Map(all.map((m) => [m.id, m])), [all]);
 
   // Engine tick (1 Hz). Refs keep the interval stable while data streams in.
   const live = useRef({ matches, triggers: feed.triggers, opts });
@@ -57,7 +99,8 @@ export function RedZone() {
     const tick = () => {
       const t = feed.serverNow();
       setNow(t);
-      setRz((s) => step(s, live.current.matches, live.current.triggers, t, live.current.opts));
+      const { matches: ms, triggers, opts: o } = live.current;
+      setRz((s) => step(s, ms, triggers, t, o));
     };
     tick();
     const iv = setInterval(tick, 1000);
@@ -65,194 +108,179 @@ export function RedZone() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const doPin = useCallback(() => setRz((s) => pin(s, s.pinned ? null : s.current, feed.serverNow())), [feed]);
-  const doSkip = useCallback(() => setRz((s) => skip(s, live.current.matches, feed.serverNow(), live.current.opts)), [feed]);
-  const doJump = useCallback((id: string) => setRz((s) => jump(s, id, feed.serverNow(), `Manual — ${byId.get(id) ? shortScore(byId.get(id)!) : id}`)), [feed, byId]);
+  const doPin = useCallback(() => {
+    const t = feed.serverNow();
+    setRz((s) => pin(s, s.pinned ? null : s.current, t));
+  }, [feed]);
+  const doSkip = useCallback(() => {
+    const t = feed.serverNow();
+    const { matches: ms, opts: o } = live.current;
+    setRz((s) => skip(s, ms, t, o));
+  }, [feed]);
+  const doJump = useCallback(
+    (id: string) => {
+      const t = feed.serverNow();
+      setRz((s) => (s.current === id ? s : jump(s, id, t)));
+      setNow(t);
+      // On a phone the list sits below the stage: bring the picked match into view.
+      if (window.scrollY > 0) window.scrollTo({ top: 0 });
+    },
+    [feed],
+  );
+  // Until the first click the stream is silent whatever the button says, so that click means "sound on".
+  const doMute = useCallback(() => {
+    setMuted((x) => (started ? !x : false));
+    setStarted(true);
+  }, [started]);
+
+  const current = rz.current ? byId.get(rz.current) : undefined;
+  const last = rz.history[0];
+  const banner = current ? bannerFor(current, feed.triggers, now, rz.since, !!last?.triggerKind && isBigMoment(last.triggerKind)) : null;
+  const [alerts, toggleAlerts] = useAlertSound(banner);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
-      if (e.key === 'p') doPin();
-      else if (e.key === 's' || e.key === 'ArrowRight') doSkip();
-      else if (e.key === 'm') setMuted((x) => !x);
-      else if (e.key === 'q') setQuadOn((x) => !x);
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'p') doPin();
+      else if (key === 's' || key === 'arrowright') doSkip();
+      else if (key === 'm') doMute();
+      else if (key === 'q') setQuadOn((x) => !x);
+      else if (key === 'a') toggleAlerts();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [doPin, doSkip]);
+  }, [doPin, doSkip, doMute, toggleAlerts]);
 
-  const current = rz.current ? byId.get(rz.current) : undefined;
-  const lastSwitch = rz.history[0];
-  const liveMatches = (feed.board?.matches ?? []).filter((m) => m.state === 'in').sort((a, b) => (rz.scores[b.id] ?? 0) - (rz.scores[a.id] ?? 0));
   const quad = rz.quad.map((id) => byId.get(id)).filter((m): m is BoardMatch => !!m);
-  const showLowerThird = lastSwitch && now - lastSwitch.at < 12_000;
-  const pending = feed.triggers.filter((t) => {
-    const m = byId.get(t.matchId);
-    return m && m.state === 'in' && t.at + m.delaySec * 1000 > now && t.kind !== 'late_close';
-  });
+  const isQuad = quad.length >= 2 && quad[0].id === current?.id;
+  const shown = isQuad ? quad : current ? [current] : [];
+  const dataView = !!current && !isQuad && !current.streams.length;
+  const lastForCurrent = current ? feed.triggers.filter((t) => t.matchId === current.id).at(-1) : undefined;
+  const detail = useMatchDetail(dataView ? current.id : null, `${current?.home.score}-${current?.away.score}-${lastForCurrent?.id}`, !!current && !!feed.spoiled?.has(current.id));
+  const silent = muted || !started;
+  const anyStream = all.some((m) => m.state === 'in' && m.streams.length > 0);
+
+  // Why we are on this match. Labels improve after the fact (the scorer's name arrives late), so look them up.
+  const cause = feed.triggers.find((t) => t.id === last?.triggerId);
+  const copy = cause && momentCopy(cause.kind, cause.label);
+  const tagKind = rz.pinned ? 'pin' : cause?.kind ?? 'none';
+  const tag = rz.pinned ? 'PINNED' : copy ? copy.word : 'REDZONE';
+  const why = rz.pinned ? 'Staying here until you unpin' : copy ? copy.detail || cause.label : rz.lastReason;
 
   return (
-    <div className="rz">
-      <div className="rz-stage">
-        {!current && (
-          <div className="player-empty">
-            <div>
-              <div style={{ fontSize: 34 }}>📡</div>
-              <b>No live matches right now.</b>
-              <div className="muted" style={{ marginTop: 6 }}>
-                RedZone switches automatically as soon as a match kicks off.
-                <br />
-                {!feed.board?.sim && (
-                  <a href="/redzone?sim=1" style={{ color: 'var(--accent-2)' }}>
-                    Run the simulation replay →
-                  </a>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-        {current && quad.length >= 2 ? (
-          <div className="rz-quad">
-            {quad.map((m, i) => (
-              <div key={m.id} className={`rz-tile ${i === 0 ? 'main' : ''}`} onClick={() => i !== 0 && doJump(m.id)} title={i === 0 ? 'Main (audio)' : 'Click to make main'}>
-                <Tile m={m} muted={muted || i !== 0 || !started} compact triggers={feed.triggers} />
-                <div className="tile-label">
-                  {i === 0 && <span className="audio">{muted ? '🔇' : '🔊'}</span>}
-                  {shortScore(m)} <span className="muted">{statusText(m)}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          current && (
-            <div className="rz-main">
-              <div className="rz-tile" style={{ position: 'absolute', inset: 0, cursor: 'default' }}>
-                <Tile m={current} muted={muted || !started} triggers={feed.triggers} />
-              </div>
-            </div>
-          )
-        )}
-        {current && lastSwitch?.kind === 'goal' && now - lastSwitch.at < 1500 && <div className="rz-flash" key={lastSwitch.at} />}
+    <div className="rzp" ref={root}>
+      <div className={`rzp-stage ${banner ? `alert k-${banner.kind}` : ''}`}>
+        {!current && <Empty matches={all} loading={!feed.board} sim={!!feed.board?.sim} />}
         {current && (
-          <div className="lower-third" key={rz.since} style={{ opacity: showLowerThird ? 1 : 0.92 }}>
-            <div className="lt-tag">{rz.pinned ? 'PINNED' : TAG[lastSwitch?.kind ?? 'auto'] ?? 'REDZONE'}</div>
-            <div className="lt-body">
-              <div className="lt-match tabular">
-                <Crest team={current.home} size={22} />
-                {current.home.short} {current.home.score}–{current.away.score} {current.away.short}
-                <Crest team={current.away} size={22} />
-                <span className="clock">{statusText(current)}</span>
-                <span className="muted small">{current.leagueName}</span>
-              </div>
-              {showLowerThird && <div className="lt-reason">{rz.lastReason}</div>}
-            </div>
+          // Tiles are ordered by id in the DOM and placed with CSS: moving an iframe would reload it.
+          <div className={`rzp-grid n${shown.length} ${dataView ? 'data' : ''}`}>
+            {[...shown]
+              .sort((a, b) => (a.id < b.id ? -1 : 1))
+              .map((m) => {
+                const main = m.id === current.id;
+                const stream = m.streams[0];
+                const big = isQuad ? recentBig(m, feed.triggers, now) : null;
+                return (
+                  <div key={m.id} className={`rzp-tile ${isQuad && main ? 'main' : ''} ${big ? `hit k-${big.kind}` : ''}`} style={{ order: shown.indexOf(m) }}>
+                    {stream ? (
+                      <StreamEmbed url={stream.url} muted={silent || !main} title={`${m.home.name} vs ${m.away.name}`} />
+                    ) : isQuad ? (
+                      <RzTile m={m} triggers={feed.triggers} now={now} />
+                    ) : (
+                      <RzMatchView m={m} detail={detail} triggers={feed.triggers} matches={all} now={now} pulse={banner?.kind === 'goal'} />
+                    )}
+                    {isQuad && stream && (
+                      <div className="rzp-label tabular">
+                        {main && (silent ? '🔇' : '🔊')} {shortScore(m)} <span>{statusText(m)}</span>
+                      </div>
+                    )}
+                    {/* On top of the player, which would otherwise swallow the click. */}
+                    {!main && <button className="rzp-pick" onClick={() => doJump(m.id)} aria-label={`Make ${m.home.short} v ${m.away.short} the main match`} />}
+                  </div>
+                );
+              })}
           </div>
         )}
-        {current && !started && (
-          <div className="rz-start">
-            <div style={{ textAlign: 'center' }}>
-              <button onClick={() => setStarted(true)}>▶ START REDZONE</button>
-              <div className="muted small" style={{ marginTop: 10 }}>
-                Browsers need one click before streams may play with sound.
-              </div>
+        {current && (
+          <div className="rzp-bar" key={rz.since}>
+            <span className={`tag k-${tagKind}`}>{tag}</span>
+            <div className="body">
+              {!dataView && (
+                <span className="match tabular">
+                  <Crest team={current.home} size={22} />
+                  <b>
+                    {current.home.short} {current.home.score}–{current.away.score} {current.away.short}
+                  </b>
+                  <Crest team={current.away} size={22} />
+                  <span className="clk">{statusText(current)}</span>
+                </span>
+              )}
+              <span className="why">{dataView ? why : `${why} · ${current.leagueName}`}</span>
             </div>
+            {rz.rotateAt != null && <span className="next tabular">Next match in {Math.max(0, Math.ceil((rz.rotateAt - now) / 1000))}s</span>}
           </div>
+        )}
+        {current && banner && <MomentBanner key={banner.id} t={banner} m={current} />}
+        {!started && shown.some((m) => m.streams.length > 0) && (
+          <button
+            className="rzp-start"
+            onClick={() => {
+              setStarted(true);
+              setMuted(false);
+            }}
+          >
+            ▶ START REDZONE <span>turns the sound on</span>
+          </button>
         )}
       </div>
 
-      <aside className="rz-side">
-        <div className="rz-controls">
-          <button className={`ctl ${rz.pinned ? 'on' : ''}`} onClick={doPin} disabled={!current} title="Pin current match (P)">
-            <span className="ico">📌</span>
+      <aside className="rzp-side">
+        <div className="rzp-controls">
+          <button className={rz.pinned ? 'on' : ''} aria-pressed={!!rz.pinned} onClick={doPin} disabled={!current} title="Stay on this match (P)">
+            <span aria-hidden>📌</span>
             {rz.pinned ? 'Unpin' : 'Pin'}
           </button>
-          <button className="ctl" onClick={doSkip} disabled={!current} title="Skip (S / →)">
-            <span className="ico">⏭</span>Skip
+          <button onClick={doSkip} disabled={!current} title="Next match, and leave this one alone for 2 minutes (S / →)">
+            <span aria-hidden>⏭</span>Skip
           </button>
-          <button className={`ctl ${muted ? 'on' : ''}`} onClick={() => setMuted((x) => !x)} title="Mute (M)">
-            <span className="ico">{muted ? '🔇' : '🔊'}</span>
-            {muted ? 'Unmute' : 'Mute'}
+          <button className={quadOn ? 'on' : ''} aria-pressed={quadOn} onClick={() => setQuadOn((x) => !x)} title="Show four matches when two or more have a big moment (Q)">
+            <span aria-hidden>⊞</span>Quad
           </button>
-          <button className={`ctl ${quadOn ? 'on' : ''}`} onClick={() => setQuadOn((x) => !x)} title="Quad-box when 2+ matches are hot (Q)">
-            <span className="ico">⊞</span>Quad
+          <button className={alerts ? 'on' : ''} aria-pressed={alerts} onClick={toggleAlerts} title="Play a sound for goals, penalties, VAR and red cards (A)">
+            <span aria-hidden>{alerts ? '🔔' : '🔕'}</span>Alerts
           </button>
-        </div>
-        <div className="rz-scroll">
-          {pending.length > 0 && (
-            <>
-              <h4>Cut pending (stream delay)</h4>
-              {pending.slice(-3).map((t) => (
-                <div className="pending" key={t.id}>
-                  ⏳ {t.label} — in {Math.ceil((t.at + (byId.get(t.matchId)?.delaySec ?? 0) * 1000 - now) / 1000)}s
-                </div>
-              ))}
-            </>
-          )}
-          <h4>Live — moment score</h4>
-          {liveMatches.length === 0 && <div className="muted small">No live matches.</div>}
-          {liveMatches.map((m) => (
-            <button key={m.id} className={`rz-match ${m.id === rz.current ? 'current' : ''}`} onClick={() => doJump(m.id)}>
-              <span className="nm">
-                {m.hot && '🔥 '}
-                {shortScore(m)}
-              </span>
-              <span className="mt tabular">
-                {statusText(m)} · {Math.round(rz.scores[m.id] ?? 0)}
-              </span>
-              <span className="meter">
-                <div style={{ width: `${Math.min(100, ((rz.scores[m.id] ?? 0) / 120) * 100)}%` }} />
-              </span>
+          {anyStream && (
+            <button aria-pressed={silent} onClick={doMute} title="Stream sound (M)">
+              <span aria-hidden>{silent ? '🔇' : '🔊'}</span>
+              {silent ? 'Unmute' : 'Mute'}
             </button>
-          ))}
-          <h4>Recent switches</h4>
-          {rz.history.length === 0 && <div className="muted small">Switches will appear here.</div>}
-          {rz.history.map((h) => {
-            const m = byId.get(h.matchId);
-            return (
-              <button key={`${h.at}-${h.matchId}`} className="rz-hist" onClick={() => doJump(h.matchId)} title="Jump back to this match">
-                <span className="t tabular">{new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                <span>
-                  <span className="r">{h.reason}</span>
-                  <br />
-                  <span className="muted">{m ? shortScore(m) : h.matchId}</span>
-                </span>
-              </button>
-            );
-          })}
-          <div className="small muted" style={{ marginTop: 14 }}>
-            Keys: P pin · S skip · M mute · Q quad. <Link to={withSim('/')}>Board</Link>
-          </div>
+          )}
         </div>
+        {current && (
+          <div className="rzp-watch">
+            <WatchButton m={current} />
+          </div>
+        )}
+        <RzSide matches={all} rz={rz} triggers={feed.triggers} now={now} onJump={doJump} />
       </aside>
     </div>
   );
 }
 
-function Tile({ m, muted, compact, triggers }: { m: BoardMatch; muted: boolean; compact?: boolean; triggers: Trigger[] }) {
-  const stream = m.streams[0];
-  if (stream) return <StreamEmbed url={stream.url} muted={muted} title={`${m.home.name} vs ${m.away.name}`} />;
-  const recent = triggers.filter((t) => t.matchId === m.id).slice(-4).reverse();
+function Empty({ matches, loading, sim }: { matches: BoardMatch[]; loading: boolean; sim: boolean }) {
+  const next = matches.filter((m) => m.state === 'pre').sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff));
+  if (loading) return <div className="rzp-empty">Connecting…</div>;
   return (
-    <div className={`datafeed ${compact ? 'compact' : ''}`}>
-      <div className="df-score tabular">
-        <Crest team={m.home} />
-        <span>
-          {m.home.score} – {m.away.score}
-        </span>
-        <Crest team={m.away} />
-      </div>
-      <div className="df-team">
-        {m.home.name} vs {m.away.name}
-      </div>
-      <div className="df-clock">{statusText(m)}</div>
-      <ul className="df-events">
-        {recent.map((t) => (
-          <li key={t.id}>
-            {t.kind === 'goal' ? KIND_ICON.goal : t.kind === 'red_card' ? KIND_ICON.red : t.kind === 'var' ? KIND_ICON.var : t.kind === 'penalty' ? KIND_ICON.penalty_awarded : '•'} {t.label}
-          </li>
-        ))}
-      </ul>
-      <div className="df-note">Data feed — no stream mapped for this match</div>
+    <div className="rzp-empty">
+      <b>No live matches right now</b>
+      <p>{next.length ? 'RedZone starts by itself at the next kick-off.' : 'RedZone starts by itself when a match kicks off.'}</p>
+      {next.slice(0, 6).map((m) => (
+        <div key={m.id} className="nx tabular">
+          <span className="clk">{kickoffTime(m.kickoff)}</span> {m.home.short} v {m.away.short}
+        </div>
+      ))}
+      {!sim && <a href="/redzone?sim=1">Watch the simulation replay instead →</a>}
     </div>
   );
 }

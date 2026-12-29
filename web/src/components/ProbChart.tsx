@@ -1,9 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ProbPoint, TimelineEvent } from '../../../shared/types';
 import { pct } from '../lib/format';
 
-const W = 720;
-const H = 250;
 const M = { l: 34, r: 78, t: 26, b: 26 };
 const SERIES = [
   { key: 'home', color: 'var(--series-home)' },
@@ -39,12 +37,24 @@ function withX(history: ProbPoint[]) {
 export function ProbChart({ history, events, homeAbbr, awayAbbr, homeTeamId }: Props) {
   const [hover, setHover] = useState<number | null>(null);
   const ref = useRef<SVGSVGElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  // Draw at real pixel size, so text stays readable on a phone.
+  const [W, setW] = useState(720);
+  const H = W < 480 ? 220 : 250;
+  const enough = history.length >= 2;
+  useEffect(() => {
+    if (!wrap.current) return;
+    const ro = new ResizeObserver(([e]) => setW(Math.max(260, Math.round(e.contentRect.width))));
+    ro.observe(wrap.current);
+    return () => ro.disconnect();
+  }, [enough]);
   const pts = useMemo(() => withX(history), [history]);
   const names = { home: homeAbbr, draw: 'Draw', away: awayAbbr };
   const maxMin = Math.max(95, ...pts.map((p) => p.x + 2), ...events.map((e) => (e.minute ?? 0) + 2));
   const x = (m: number) => M.l + (Math.max(0, m) / maxMin) * (W - M.l - M.r);
   const y = (p: number) => M.t + (1 - p) * (H - M.t - M.b);
 
+  // Hide a marker's team label when the next marker would sit on top of it.
   const markers = events.filter((e) => e.minute != null && ['goal', 'own_goal', 'penalty_goal', 'red'].includes(e.kind));
 
   if (pts.length < 2) {
@@ -75,7 +85,7 @@ export function ProbChart({ history, events, homeAbbr, awayAbbr, homeTeamId }: P
     });
     setHover(best);
   };
-  const hp = hover != null ? pts[hover] : null;
+  const hp = hover != null ? (pts[hover] ?? null) : null;
 
   return (
     <div>
@@ -83,12 +93,13 @@ export function ProbChart({ history, events, homeAbbr, awayAbbr, homeTeamId }: P
         {SERIES.map((s) => (
           <span key={s.key}>
             <i className="sw" style={{ background: s.color }} />
-            {names[s.key]} win{s.key === 'draw' ? '' : ''}
+            {names[s.key]}
+            {s.key === 'draw' ? '' : ' win'}
           </span>
         ))}
         <span>⚽ goal · 🟥 red card</span>
       </div>
-      <div className="chart-wrap">
+      <div className="chart-wrap" ref={wrap}>
         <svg ref={ref} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Polymarket win probability over match time" onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
           {[0, 0.25, 0.5, 0.75, 1].map((g) => (
             <g key={g}>
@@ -98,23 +109,25 @@ export function ProbChart({ history, events, homeAbbr, awayAbbr, homeTeamId }: P
               </text>
             </g>
           ))}
-          {[0, 15, 30, 45, 60, 75, 90].filter((t) => t <= maxMin).map((t) => (
+          {(W < 480 ? [0, 30, 60, 90] : [0, 15, 30, 45, 60, 75, 90, 105, 120]).filter((t) => t <= maxMin).map((t) => (
             <text key={t} x={x(t)} y={H - 8} textAnchor="middle" fontSize={10} fill="var(--text-muted)">
               {t}'
             </text>
           ))}
           <line x1={x(45)} x2={x(45)} y1={M.t} y2={H - M.b} stroke="var(--line)" />
 
-          {markers.map((e) => (
+          {markers.map((e, i) => (
             <g key={e.id}>
               <title>{`${e.clock} ${e.text}`}</title>
-              <line x1={x(e.minute!)} x2={x(e.minute!)} y1={M.t - 4} y2={H - M.b} stroke={e.kind === 'red' ? '#ec4647' : 'var(--text-secondary)'} strokeDasharray="3 3" strokeWidth={1} />
+              <line x1={x(e.minute!)} x2={x(e.minute!)} y1={M.t - 4} y2={H - M.b} stroke={e.kind === 'red' ? '#ec4647' : e.teamId === homeTeamId ? 'var(--series-home)' : 'var(--series-away)'} strokeDasharray="3 3" strokeWidth={1} />
               <text x={x(e.minute!)} y={M.t - 9} textAnchor="middle" fontSize={13}>
                 {e.kind === 'red' ? '🟥' : '⚽'}
               </text>
-              <text x={x(e.minute!)} y={M.t - 9} dx={9} fontSize={9} fill={e.teamId === homeTeamId ? 'var(--series-home)' : 'var(--series-away)'}>
-                {e.teamId === homeTeamId ? homeAbbr : e.teamId ? awayAbbr : ''}
-              </text>
+              {(i === markers.length - 1 || x(markers[i + 1].minute!) - x(e.minute!) > 42) && (
+                <text x={x(e.minute!)} y={M.t - 9} dx={9} fontSize={10} fontWeight={700} fill={e.teamId === homeTeamId ? 'var(--series-home)' : 'var(--series-away)'}>
+                  {e.teamId === homeTeamId ? homeAbbr : e.teamId ? awayAbbr : ''}
+                </text>
+              )}
             </g>
           ))}
 
@@ -151,7 +164,7 @@ export function ProbChart({ history, events, homeAbbr, awayAbbr, homeTeamId }: P
           <rect x={M.l} y={M.t} width={W - M.l - M.r} height={H - M.t - M.b} fill="transparent" />
         </svg>
         {hp && (
-          <div className="chart-tip tabular" style={{ left: `${Math.min(70, (x(hp.x) / W) * 100)}%`, top: 8 }}>
+          <div className="chart-tip tabular" style={{ left: Math.min(W - 140, x(hp.x) + 10), top: 8 }}>
             <div>
               <b>{hp.minute != null ? `${hp.minute}'` : '—'}</b>
               <span className="muted">{new Date(hp.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
@@ -168,6 +181,7 @@ export function ProbChart({ history, events, homeAbbr, awayAbbr, homeTeamId }: P
           </div>
         )}
       </div>
+      {pts[0].x > 6 && <div className="small muted">Prices before {Math.round(pts[0].x)}' weren’t recorded: tracking starts when the server first sees the match live.</div>}
       <details className="datatable">
         <summary>Show data table</summary>
         <table>

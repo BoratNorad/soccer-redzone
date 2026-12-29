@@ -65,14 +65,26 @@ Code: `shared/moments.ts`, `shared/redzone.ts` (pure functions, unit-tested; the
 
 **Switching rules**
 
-- A trigger only counts once `detectedAt + stream delay` has passed, so RedZone never cuts to a moment that has already played out on screen. The sidebar shows "Cut pending … in 8s".
-- Stay at least **45s** on a match, unless a **goal** happens elsewhere (a fresh visible goal cuts immediately).
-- A challenger must reach the switch threshold (25) and beat the current match by 15%, to avoid ping-ponging.
-- When nothing is happening, go back to the **baseline**: the highest-volume live match, preferring ones with a stream.
-- **Quad-box**: when 2+ matches score ≥ 30, show a 2×2 grid. The main match has the red outline and the audio; click a tile to make it main.
-- Pin (P), Skip (S / →; the skipped match is ignored for 2 min), Mute (M), Quad (Q). Click any recent switch to jump back.
+- A trigger only counts once `detectedAt + stream delay` has passed, so RedZone never cuts to a moment that has not yet played out on screen. The sidebar shows what is coming and when.
+- Stay at least **45s** on a match, unless a **goal** or a **penalty award** happens elsewhere; those cut immediately. Goals that land together are shown one after the other, 12s each.
+- After a penalty award, stay up to 150s for the kick (recorded kicks came 79-113s after the award). Only a goal elsewhere interrupts that.
+- A challenger must reach the switch threshold (25), beat the current match by 15%, and have something new since it was last shown.
+- Quiet spells rotate: 75s per match, 180s with a stream. Big markets and tight finishes come up more often, half-time matches are avoided.
+- **Quad-box**: a 2×2 grid when 2+ matches had a goal, penalty, VAR check or red card in the last minute. Click a tile to make it main.
+- Pin (P), Skip (S / →; ignored for 2 min), Mute (M), Quad (Q), Alert sound (A, off by default). A pin is released when its match ends.
 
 Thresholds, dwell, half-life and the goal-override window are editable on the admin page (`DATA_DIR/settings.json`).
+
+## Whip-around and watch buttons
+
+Code: `shared/watch.ts`, `shared/whip.ts`, `web/src/lib/player.ts`, `web/src/components/{WhipBar,WatchButton}.tsx`.
+
+- **Watch buttons** open the official broadcaster's page, where the viewer signs in with their own subscription. Channels come from ESPN's US listings; without one, a league default is used and labelled "Usually on" or "May be on".
+- **Whip-around** opens one player window from a click and then changes its address to the match that matters. On phones it shows a link to tap instead.
+- **Early switching** works only when the stream runs behind our data. "I just saw it" after a goal sets a service's delay; switches then happen about 10s before the moment shows. Without a delay set, switches are late. Penalties and VAR checks switch at once and hold. It does not predict open-play goals.
+- **Spoilers**: while whip-around is on, `web/src/lib/spoilers.ts` holds back scores, odds, events and details on every page until the viewer's stream has shown them.
+- Peacock and Paramount+ open on a service page, so the viewer selects the match there. A broadcaster's site may disconnect the player window; the bar then offers a one-click reopen.
+- Settings are kept in the viewer's browser only.
 
 ## Streams
 

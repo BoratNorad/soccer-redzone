@@ -1,0 +1,53 @@
+/* Whip-around bar and watch buttons. Uses the colour variables from styles.css. */
+.whip { display: flex; flex-direction: column; gap: 8px; padding: 8px 20px; background: var(--surface-1); border-bottom: 1px solid var(--line); font-size: 13px; }
+.whip.on { position: sticky; top: var(--whip-top, 53px); z-index: 19; border-left: 3px solid var(--line); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); max-height: calc(100vh - 60px); overflow: auto; }
+.whip.on.coming { border-left-color: var(--gold); }
+.whip.on.event { border-left-color: var(--accent-2); }
+.whip.on.coming .whip-status b { color: var(--gold); }
+.whip.on.event .whip-status b { color: var(--accent-2); }
+.whip-row { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.whip-row.sub { font-size: 12px; }
+.whip-grow { flex: 1; min-width: 160px; }
+.whip-tag { font-size: 11px; font-weight: 900; letter-spacing: 0.08em; padding: 3px 7px; border-radius: 4px; background: var(--accent); color: #fff; }
+.whip-match { display: inline-flex; align-items: baseline; gap: 8px; }
+.whip-match b { font-size: 15px; }
+.whip-status { flex: 1; min-width: 220px; }
+.whip-dim { color: var(--text-secondary); }
+.whip-uncal { color: var(--gold); }
+.whip-ctl { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.whip-btn { display: inline-block; padding: 6px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); color: var(--text-primary); font-size: 12.5px; font-weight: 650; }
+.whip-btn:hover:not(:disabled) { background: var(--surface-3); }
+.whip-btn:disabled { opacity: 0.5; cursor: default; }
+.whip-btn[aria-pressed='true'], .whip-btn.go { background: var(--accent); border-color: var(--accent); color: #fff; }
+.whip-msg { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-radius: 6px; background: #3a2a05; color: var(--gold); }
+.whip-note { color: var(--text-secondary); }
+.whip-note.strong { padding: 7px 10px; border-radius: 6px; background: var(--surface-3); color: var(--text-primary); font-weight: 650; }
+.whip-panel { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 18px; padding: 10px 0 6px; border-top: 1px solid var(--line); }
+.whip-panel h4 { margin: 0 0 8px; font-size: 12px; color: var(--text-secondary); }
+.whip-panel p { margin: 8px 0 0; font-size: 12px; line-height: 1.45; }
+.whip-panel select { max-width: 100%; }
+.whip-check { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 12.5px; }
+.whip-check input[type='number'] { width: 62px; padding: 4px 6px; }
+.whip-svc { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(80px, 1.2fr) 82px; gap: 10px; align-items: center; padding: 3px 0; }
+.whip-svc .whip-check { margin: 0; }
+.whip-svc input[type='range'] { width: 100%; padding: 0; accent-color: var(--accent-2); }
+.whip-log { list-style: none; margin: 0; padding: 0; max-height: 190px; overflow: auto; font-size: 12.5px; }
+.whip-log li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+
+.watch { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; font-size: 12px; }
+.watch-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 6px; background: var(--accent); border: 1px solid var(--accent); color: #fff; font-weight: 700; }
+.watch-btn:hover { filter: brightness(1.12); }
+.watch-btn.usually, .watch-btn.maybe { background: transparent; border-color: var(--line); color: var(--text-primary); }
+.watch-btn.maybe { border-style: dashed; color: var(--text-secondary); }
+.watch-btn.on { background: transparent; border-color: var(--accent-2); color: var(--accent-2); }
+.watch-none { color: var(--text-secondary); }
+.watch-warn { color: var(--gold); }
+.watch-edit { background: none; border: 0; padding: 4px 0; color: var(--text-secondary); text-decoration: underline; font-size: 12px; }
+.watch-form { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 100%; }
+.watch-form input { flex: 1; min-width: 180px; }
+
+@media (max-width: 640px) {
+  .whip { padding: 8px 12px; }
+  .whip.on { position: static; max-height: none; }
+  .whip-btn, .watch-btn { padding: 9px 13px; }
+}

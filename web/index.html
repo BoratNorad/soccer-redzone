@@ -5,10 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0b0f17" />
     <title>Soccer RedZone</title>
+    <meta name="description" content="Live soccer scores, odds and the RedZone switcher" />
+    <style>html { background: #0b0f17; }</style>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Replaced as soon as the app starts -->
+      <p style="margin: 40vh 0 0; text-align: center; color: #9aa4b6; font: 15px system-ui, sans-serif">Loading Soccer RedZone…</p>
+      <noscript><p style="text-align: center; color: #eef1f6; font: 15px system-ui, sans-serif">Soccer RedZone needs JavaScript to show live scores.</p></noscript>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
