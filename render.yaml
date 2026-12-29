@@ -20,7 +20,7 @@ services:
       - key: DATA_DIR
         value: ./data
       - key: LEAGUES
-        value: eng.1,esp.1,ita.1,ger.1,fra.1,usa.1,uefa.champions,uefa.europa
+        value: eng.1,eng.2,eng.3,esp.1,ita.1,ger.1,fra.1,por.1,sco.1,usa.1,aus.1,uefa.champions,uefa.europa
       - key: EXTRA_LEAGUES
         value: ""
       - key: POLL_POLYMARKET_MS
@@ -28,7 +28,7 @@ services:
       - key: POLL_PRICES_MS
         value: "15000"
       - key: POLL_SCOREBOARD_MS
-        value: "30000"
+        value: "15000"
       - key: POLL_SUMMARY_MS
         value: "12000"
       - key: SIM_SPEED

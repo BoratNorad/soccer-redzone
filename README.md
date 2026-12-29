@@ -16,11 +16,14 @@ One Node 20 + TypeScript service: Express serves the API, Server-Sent Events, an
 | Polymarket Gamma | `GET /sports` → series id per league code (`epl`, `lal`, `sea`, `bun`, `fl1`, `mls`, `ucl`, `uel`) | finding soccer leagues | 6h |
 | Polymarket Gamma | `GET /events?series_id=…&closed=false&end_date_min=…&end_date_max=…` | `volume24hr`, moneyline markets (`outcomePrices` of the home / draw / away "Yes" outcomes), `teams[]` with `ordering` and `alias` | 60s |
 | Polymarket CLOB | `POST /midpoints` | fresher 1X2 prices for live matches (drives the swing trigger) | 15s |
-| ESPN | `/apis/site/v2/sports/soccer/{league}/scoreboard` | fixtures, scores, clocks | 30s |
-| ESPN | `/apis/site/v2/sports/soccer/{league}/summary?event={id}` | `keyEvents`, `commentary`, `boxscore` stats, `rosters` (lineups and formation) | 12s per live match |
+| ESPN | `/apis/site/v2/sports/soccer/all/scoreboard?dates=YYYYMMDD` | fixtures, scores, clocks, US broadcasts: every league in one request | 15s while matches are on, 60s idle, 5 min for other days |
+| ESPN | `/apis/site/v2/sports/soccer/{league}/summary?event={id}` | `keyEvents`, `commentary`, `boxscore` stats, `rosters` (lineups and formation) | 12s for the top 10 live matches by volume and any being watched, 30s for the rest |
 
 Things the live APIs taught us (handled in code):
 
+- ESPN's scoreboard without `dates` returns each league's *nearest matchday* (weeks old or days ahead), and date ranges return 400, so the server asks for explicit days. A day is a **US Eastern** calendar day. The league of each event comes from its `uid` (`~l:700~`).
+- ESPN gives postponed matches state `post` and a 0-0 score; use `phase` (`postponed`, `abandoned`, …) to tell them from results.
+- Gamma caps a page of `/events` at 100 whatever the `limit`.
 - One match on Polymarket is several events sharing a `gameId`: the base event plus `-more-markets`, `-exact-score`, `-player-props` and so on. **24h volume is summed across the whole group.**
 - Gamma's `/events` refuses `limit > 50` without `Accept-Encoding: gzip`.
 - The CLOB `prices-history` endpoint is retired (410), so probability history is built in memory from polling. It starts when the server sees a match go live.
@@ -33,6 +36,16 @@ Things the live APIs taught us (handled in code):
 Polymarket games and ESPN fixtures are linked by **normalized team names + kickoff time (±3h)**. Normalization strips accents (including ø/ß/ł), punctuation, "FC/CF/AFC/SV/…", and founding years. On top of that there is an alias map (`shared/aliases.ts`: "Man City" = "Manchester City", "Inter" = "Internazionale", "FC Cologne" = "1. FC Köln", "Racing Santander" = "Real Racing Club", …) plus Polymarket's own `alias` field. Swapped home/away is accepted.
 
 Anything that doesn't link is listed at **`/debug/unmatched`**, with the normalized names the matcher compared. Add aliases on the admin page; they are stored in `DATA_DIR/aliases.json` and take effect immediately.
+
+### What's on the board
+
+Live matches always (up to 8h after kickoff), upcoming ones kicking off in the next 27h, and finished ones that kicked off in the last 14h (`server/window.ts`). A match missing from one response is kept for a few minutes.
+
+Default leagues: Premier League, Championship, League One, La Liga, Serie A, Bundesliga, Ligue 1, Primeira Liga, Scottish Premiership, MLS, A-League, Champions League, Europa League. Many more are built in (`LEAGUES` in `server/config.ts`); switch them on with e.g. `EXTRA_LEAGUES=eng.4,eng.fa`.
+
+### Scores and disallowed goals
+
+The scoreboard and summary endpoints can disagree for a few seconds. A higher score is accepted at once. A lower one counts only after no reading has contradicted it for 25s; then the board drops the goal and a "Goal ruled out" VAR trigger fires (`server/score.ts`). After a restart, or an outage of more than 4 minutes, goals already scored are treated as history and don't fire.
 
 ## RedZone logic
 
@@ -109,13 +122,13 @@ See `.env.example`. Summary: `ADMIN_PASSWORD`, `DATA_DIR`, `LEAGUES` (ESPN slugs
 
 ## Resilience
 
-Each feed (ESPN scores, ESPN gamecast, Polymarket, Polymarket prices) has its own exponential backoff on network errors, 429s and 5xx, capped at 5 min and respecting `Retry-After`. The last good data is kept. When a feed misses about 3 polls, the header shows **DATA DELAYED**; hover it to see which feed and why. `/healthz` reports the same.
+Each feed (ESPN scores, ESPN gamecast, Polymarket, Polymarket prices) has exponential backoff, capped at 5 min and respecting `Retry-After`. It applies per league or match, so one that fails doesn't stop the others; 429s, 403s and widespread failures pause the whole feed. If ESPN's all-leagues scoreboard keeps failing, the server asks league by league. The last good data is kept. When a feed misses about 3 polls, the header shows **DATA DELAYED**; hover it to see which feed and why. `/healthz` reports the same.
 
 ## Layout
 
 ```
 server/   index.ts (Express, static, sim lifecycle)  config.ts  http.ts (fetch + backoff)
-          hub.ts (state, linking, history, trigger detection)  poller.ts  sim.ts  store.ts (JSON files)
+          hub.ts (state, linking, history, trigger detection)  score.ts (goals vs. feed lag)  window.ts (board dates)  poller.ts  sim.ts  store.ts (JSON files)
           plays.ts (ESPN play classification)  sources/{espn,polymarket}.ts  routes/{api,debug}.ts
 shared/   types.ts  teams.ts + aliases.ts  moments.ts  redzone.ts  embed.ts
 web/src/  pages/{Home,Gamecast,RedZone,Admin}.tsx  components/*  lib/{feed,format}.ts
