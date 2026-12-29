@@ -4,6 +4,7 @@ import { Crest, FirstLoad, ProbBar } from '../components/common';
 import { Commentary, Lineups, Stats, Timeline } from '../components/Panels';
 import { ProbChart } from '../components/ProbChart';
 import { StreamEmbed } from '../components/StreamEmbed';
+import { WatchButton } from '../components/WatchButton';
 import { calledOff, countdown, dayLabel, goalFlash, hasScore, heldUp, scoresDelayed, serverStarting } from '../lib/board';
 import { useFeedCtx, useNow, withSim } from '../lib/feed';
 import { fmtVolume, kickoffTime, pct, statusText } from '../lib/format';
@@ -151,6 +152,8 @@ export function Gamecast() {
           </div>
         )}
       </div>
+
+      {!off && <WatchButton m={m} edit />}
 
       <div className={`gc-grid ${stale ? 'dim' : ''}`}>
         <div className="gc-col">

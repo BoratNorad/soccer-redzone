@@ -3,6 +3,7 @@ import { DEFAULT_MOMENT_CONFIG, isBigMoment, momentCopy } from '../../../shared/
 import { DEFAULT_RZ_OPTIONS, RZMatch, RZOptions, RZState, initialState, jump, pin, skip, step } from '../../../shared/redzone';
 import type { BoardMatch } from '../../../shared/types';
 import { Crest } from '../components/common';
+import { WatchButton } from '../components/WatchButton';
 import { RzMatchView, RzTile, useMatchDetail } from '../components/RzMatchView';
 import { MomentBanner, bannerFor, recentBig, useAlertSound } from '../components/RzMoment';
 import { RzSide } from '../components/RzSide';
@@ -67,7 +68,9 @@ export function RedZone() {
     const measure = () => el.style.setProperty('--rzp-top', `${Math.round(el.getBoundingClientRect().top + window.scrollY)}px`);
     measure();
     const ro = new ResizeObserver(measure);
-    for (let s = el.previousElementSibling; s; s = s.previousElementSibling) ro.observe(s);
+    // The header, connection banner and whip-around bar sit before <main> and come and go in height.
+    ro.observe(document.body);
+    for (let s = el.closest('main')?.previousElementSibling; s; s = s.previousElementSibling) ro.observe(s);
     return () => ro.disconnect();
   }, []);
 
@@ -154,7 +157,7 @@ export function RedZone() {
   const shown = isQuad ? quad : current ? [current] : [];
   const dataView = !!current && !isQuad && !current.streams.length;
   const lastForCurrent = current ? feed.triggers.filter((t) => t.matchId === current.id).at(-1) : undefined;
-  const detail = useMatchDetail(dataView ? current.id : null, `${current?.home.score}-${current?.away.score}-${lastForCurrent?.id}`);
+  const detail = useMatchDetail(dataView ? current.id : null, `${current?.home.score}-${current?.away.score}-${lastForCurrent?.id}`, !!current && !!feed.spoiled?.has(current.id));
   const silent = muted || !started;
   const anyStream = all.some((m) => m.state === 'in' && m.streams.length > 0);
 
@@ -254,6 +257,11 @@ export function RedZone() {
             </button>
           )}
         </div>
+        {current && (
+          <div className="rzp-watch">
+            <WatchButton m={current} />
+          </div>
+        )}
         <RzSide matches={all} rz={rz} triggers={feed.triggers} now={now} onJump={doJump} />
       </aside>
     </div>

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import type { BoardMatch } from '../../../shared/types';
 import { FirstLoad } from '../components/common';
 import { MatchCard, ResultRow } from '../components/MatchCard';
+import { WatchButton } from '../components/WatchButton';
 import { type UpcomingSort, filterByLeague, goalFlash, groupBoard, leagueOptions, scoresDelayed, serverStarting } from '../lib/board';
 import { isSim, useFeedCtx, useNow } from '../lib/feed';
 import { isStringArray, usePref } from '../lib/prefs';
@@ -55,7 +56,10 @@ export function Home() {
   const cards = (list: BoardMatch[]) => (
     <div className="grid">
       {list.map((m) => (
-        <MatchCard key={m.id} m={m} now={now} stale={stale} flash={goalFlash(m.id, feed.scoreChanges, feed.triggers, now)} />
+        <div key={m.id} className="card-cell">
+          <MatchCard m={m} now={now} stale={stale} flash={goalFlash(m.id, feed.scoreChanges, feed.triggers, now)} />
+          <WatchButton m={m} />
+        </div>
       ))}
     </div>
   );

@@ -394,3 +394,8 @@ details.datatable td, details.datatable th { padding: 3px 6px; border-bottom: 1p
   .stream-edit input:first-child { flex: 1 1 100%; }
   .lower-third .lt-tag { display: none; }
 }
+
+/* A match card with its watch button underneath. */
+.card-cell { display: flex; flex-direction: column; min-width: 0; }
+.card-cell > .card { flex: 1; }
+.card-cell > .watch { padding: 6px 2px 4px; }

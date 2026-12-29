@@ -278,7 +278,8 @@ describe('busy slate (27 live matches, no streams)', () => {
     }
     expect(cuts.length).toBeGreaterThan(40);
     expect(cuts.length).toBeLessThan(110);
-    expect(Math.max(...cuts.map((c) => c.stayed))).toBeLessThanOrEqual(180 * S);
+    // Longest: a full 75s turn, then a penalty awarded there at the very end (150s hold).
+    expect(Math.max(...cuts.map((c) => c.stayed))).toBeLessThanOrEqual(225 * S);
     expect(quadShare).toBeLessThan(0.6);
     expect(quadChanges).toBeLessThan(60);
   });

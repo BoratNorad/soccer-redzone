@@ -28,6 +28,8 @@ export interface FeedState {
   epoch: number;
   /** Matches whose score changed recently. */
   scoreChanges: ScoreChanges;
+  /** Matches with something the viewer's stream has not shown yet (see spoilers.ts). */
+  spoiled?: ReadonlySet<string>;
   clockOffset: number; // server time - local time
 }
 

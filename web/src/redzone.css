@@ -209,3 +209,6 @@ button.rzp-row:hover { background: var(--surface-2); }
 @media (prefers-reduced-motion: reduce) {
   .rzp *, .rzp *::before, .rzp *::after { animation: none !important; transition: none !important; }
 }
+
+.rzp-watch .watch { padding: 8px 12px 0; margin: 0; }
+.rzp-watch:empty { display: none; }

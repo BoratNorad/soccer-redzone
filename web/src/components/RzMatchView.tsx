@@ -15,11 +15,11 @@ const REFRESH_MS = 10_000;
  * Timeline, commentary and stats from our own server, for the one match on the main screen.
  * `bump` changes when something happens there, which refreshes straight away.
  */
-export function useMatchDetail(id: string | null, bump: string): MatchDetail | null {
+export function useMatchDetail(id: string | null, bump: string, spoiled = false): MatchDetail | null {
   const cache = useRef(new Map<string, MatchDetail>());
   const [, redraw] = useState(0);
   useEffect(() => {
-    if (!id) return;
+    if (!id || spoiled) return; // keep the last details until the viewer's stream catches up
     const ctl = new AbortController();
     const load = async () => {
       if (document.hidden) return;
@@ -39,7 +39,7 @@ export function useMatchDetail(id: string | null, bump: string): MatchDetail | n
       ctl.abort();
       clearInterval(iv);
     };
-  }, [id, bump]);
+  }, [id, bump, spoiled]);
   return (id && cache.current.get(id)) || null;
 }
 
